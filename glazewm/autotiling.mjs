@@ -411,6 +411,8 @@ async function openBridge(client) {
  *   GET /windows?process=        windows of a process, with their handles
  *   GET /focused-workspace       name of the workspace you are on
  *   GET /place?...               float one window into a fraction of a workspace
+ *   GET /scratch-pin?handle=     make a window the scratch window, or release it
+ *   GET /scratch-toggle          bring the scratch window here, or hide it
  *   GET /lift?id=                take a tiled window out of the layout to drag it
  *   GET /slot?id=&x=&y=          the rectangle a drop at that point would give it
  *   GET /drop?id=&x=&y=          put it back by halving the window at that point
@@ -482,6 +484,17 @@ function buildServer(client, port) {
         res.end('{"ok":true}');
         return;
       }
+      if (url.pathname === '/scratch-pin') {
+        enqueue(() => client.scratchPin(url.searchParams.get('handle')));
+        res.end('{"ok":true}');
+        return;
+      }
+      if (url.pathname === '/scratch-toggle') {
+        const pinned = client.scratch !== null;
+        if (pinned) enqueue(() => client.scratchToggle());
+        res.end(JSON.stringify({ ok: true, pinned }));
+        return;
+      }
       if (url.pathname === '/place') {
         // The fractions are handed over as they arrived, strings and all:
         // telling "absent" from "zero" is the caller's protection against
@@ -529,6 +542,7 @@ class GlazeClient {
   #focusFailures = 0; // consecutive failures of `focus` by id
   #homes = new Map(); // window handle -> workspace name, to survive a WM restart
   #shares = new Map(); // window id -> its container and the sizes inside it
+  scratch = null; // Win32 handle of the scratch window, kept across WM restarts
   #restoring = false;
 
   // null while unknown, then whether `focus --container-id <id>` works on this
@@ -1185,6 +1199,53 @@ class GlazeClient {
     wanted.set(heir.id, heir.tilingSize + row[index].tilingSize);
     wanted.delete(leaving.id);
     await this.share(parent.id, wanted);
+  }
+
+  async windowByHandle(handle) {
+    const windows = (await this.send('query windows'))?.windows ?? [];
+    return windows.find((w) => String(w.handle) === String(handle));
+  }
+
+  /**
+   * The scratch window, Hyprland's special workspace with one window in it:
+   * floating, nearly as big as the screen, on whatever workspace you are on
+   * when you ask for it. Hidden means minimized.
+   */
+  async scratchPin(handle) {
+    const window = await this.windowByHandle(handle);
+    if (!window) return;
+    const previous = this.scratch;
+    this.scratch = null;
+    if (previous !== null) {
+      const old = await this.windowByHandle(previous);
+      if (old) await this.send(`command --id ${old.id} set-tiling`);
+    }
+    // Pressed on the scratch window itself: that was the release.
+    if (String(previous) === String(window.handle)) return;
+
+    this.scratch = window.handle;
+    if (window.state?.type === 'tiling') await this.lift(window.id);
+    await this.scratchShow(window);
+  }
+
+  async scratchShow(window) {
+    const { name } = await this.focusedWorkspace();
+    if (!name) return;
+    await this.placeWindow({ handle: window.handle, workspace: name });
+    await this.send(`command focus --container-id ${window.id}`);
+  }
+
+  async scratchToggle() {
+    const window = await this.windowByHandle(this.scratch);
+    if (!window) {
+      this.scratch = null; // it was closed
+      return;
+    }
+    const here = (await this.tree()).find((w) => w.hasFocus);
+    const shown =
+      window.state?.type !== 'minimized' && here && family([here], window.id) !== null;
+    if (shown) await this.send(`command --id ${window.id} set-minimized`);
+    else await this.scratchShow(window);
   }
 
   /** Where a window released at (x, y) is about to end up. */

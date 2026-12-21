@@ -929,6 +929,18 @@ AltGrab() {
 !RButton:: DragResize(altState)
 #HotIf
 
+; ------------------------------------------------------------ scratch window
+;
+; Alt+Shift+B pins the focused window as the scratch window, or releases it.
+; Alt+B brings it to the workspace you are on, or hides it.
+
+!+b:: Query("/scratch-pin?handle=" . WinExist("A"))
+
+!b:: {
+    if (Field(Query("/scratch-toggle"), "pinned") = "false")
+        TrayTip("No window pinned: focus one and press Alt+Shift+B.", "GlazeSnap")
+}
+
 ; ----------------------------------------------------------------- recovery
 ;
 ; When GlazeWM's tree gets corrupted it raises "No common ancestor between

@@ -154,6 +154,7 @@ The short version:
 | `Alt+Q` `Alt+F` | close, float |
 | `Alt+Shift+C` | centre a floating window that landed badly |
 | `Alt+Shift+F` / `Alt+Ctrl+F` | fullscreen / maximize |
+| `Alt+Shift+B` / `Alt+B` | pin the scratch window / show or hide it |
 | `Alt+M` | minimize |
 | `Alt+A` | back to the previous workspace |
 | `Alt+Ctrl+Shift+arrows` | send the workspace to another monitor |

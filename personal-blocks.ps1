@@ -46,7 +46,7 @@ $PERSONAL_TEMPLATES = [ordered]@{
   # key combinations Windows reserves for itself, in docs/CUSTOMIZING.md.
 
   # - commands: ['shell-exec %ProgramFiles%\Mozilla Firefox\firefox.exe']
-  #   bindings: ['alt+b']
+  #   bindings: ['alt+w']
 
   # - commands: ['shell-exec code']
   #   bindings: ['alt+c']

@@ -33,6 +33,8 @@ To swap the modifier wholesale, search and replace `alt+` with `win+` in
 | `Alt+Shift+C` | float and centre on the workspace | `centerwindow` |
 | `Alt+Shift+F` | fullscreen | `fullscreen, 0` |
 | `Alt+Ctrl+F` | maximize, bar stays | `fullscreen, 1` |
+| `Alt+Shift+B` | pin / release the scratch window (`glaze-mouse.ahk`) | special workspace |
+| `Alt+B` | show / hide the scratch window (`glaze-mouse.ahk`) | `togglespecialworkspace` |
 | `Alt+M` | minimize | — |
 | `Alt+A` | previous workspace | `workspace, previous` |
 | `Alt+Ctrl+Shift+arrows` | workspace to another monitor | `movecurrentworkspacetomonitor` |

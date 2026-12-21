@@ -13,7 +13,7 @@ between "the setup" and "your stuff" is marked inside the file itself:
 ```yaml
   # >>>>>> PERSONAL: keybindings >>>>>>
   - commands: ['shell-exec %ProgramFiles%\Mozilla Firefox\firefox.exe']
-    bindings: ['alt+b']
+    bindings: ['alt+w']
   # <<<<<< PERSONAL <<<<<<
 ```
 
@@ -46,13 +46,13 @@ Both are lists. Several commands run in order; several keys do the same thing.
 
 ### A worked example
 
-Firefox on `Alt+B`, VS Code on `Alt+C`, and `Alt+G` to jump to workspace 5 and
+Firefox on `Alt+W`, VS Code on `Alt+C`, and `Alt+G` to jump to workspace 5 and
 float whatever is focused there:
 
 ```yaml
   # >>>>>> PERSONAL: keybindings >>>>>>
   - commands: ['shell-exec %ProgramFiles%\Mozilla Firefox\firefox.exe']
-    bindings: ['alt+b']
+    bindings: ['alt+w']
 
   - commands: ['shell-exec code']
     bindings: ['alt+c']
