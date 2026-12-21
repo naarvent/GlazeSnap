@@ -704,9 +704,9 @@ class GlazeClient {
   }
 
   /** Notes which workspace every window is on. */
-  async rememberHomes() {
+  async rememberHomes(known) {
     if (this.#restoring) return;
-    const workspaces = (await this.send('query workspaces'))?.workspaces;
+    const workspaces = known ?? (await this.send('query workspaces'))?.workspaces;
     if (!workspaces) return;
 
     const homes = new Map();
@@ -741,10 +741,16 @@ class GlazeClient {
    */
   async refreshSizes() {
     if (this.#restoring || this.#lifted.size > 0 || !this.connected) return;
-    const windows = (await this.send('query windows'))?.windows;
-    if (!windows || windows.length !== this.#shares.size) return;
-    if (!windows.every((window) => this.#shares.has(window.id))) return;
-    await this.rememberHomes();
+    const workspaces = (await this.send('query workspaces'))?.workspaces;
+    if (!workspaces) return;
+    const ids = [];
+    const visit = (node) => {
+      if (node.type === 'window') ids.push(node.id);
+      for (const child of node.children ?? []) visit(child);
+    };
+    workspaces.forEach(visit);
+    if (ids.length !== this.#shares.size || !ids.every((id) => this.#shares.has(id))) return;
+    await this.rememberHomes(workspaces);
   }
 
   /**
@@ -1549,12 +1555,12 @@ class GlazeClient {
       return workspaces.find((w) => w.id === parentId) ?? family(workspaces, parentId)?.node;
     };
 
-    for (let pass = 0; pass < SHARE_PASSES; pass++) {
+    // Read again only after something was resized.
+    let parent = await read();
+    for (let pass = 0; pass < SHARE_PASSES && parent; pass++) {
       let changed = false;
-      const count = tiles((await read()) ?? {}).length;
-      for (let index = 1; index < count; index++) {
-        const parent = await read();
-        if (!parent) return;
+      const count = tiles(parent).length;
+      for (let index = 1; index < count && parent; index++) {
         const [first, node] = [tiles(parent)[0], tiles(parent)[index]];
         const window = node && windowIn(node);
         if (!window || !wanted.has(first.id) || !wanted.has(node.id)) continue;
@@ -1566,6 +1572,7 @@ class GlazeClient {
         const flag = parent.tilingDirection === 'horizontal' ? 'width' : 'height';
         await this.send(`command --id ${window.id} size --${flag} ${Math.round(size * 100)}%`);
         changed = true;
+        parent = await read();
       }
       if (!changed) return;
     }
