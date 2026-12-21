@@ -215,9 +215,8 @@ keybindings:
   # Alt+E for Edit) and Alt+Enter, which some games use for fullscreen. Change
   # any single binding that gets in your way.
 
-  # Quit the window manager / reload the config.
-  - commands: ['wm-exit']
-    bindings: ['alt+shift+ctrl+escape']
+  # Reload the config. Quitting (Alt+Shift+Ctrl+Escape) is in glaze-mouse.ahk,
+  # which brings hidden windows back first.
   - commands: ['wm-reload-config']
     bindings: ['alt+shift+r']
 

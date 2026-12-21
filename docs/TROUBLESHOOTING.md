@@ -47,6 +47,14 @@ GlazeWM; it stays out of the way of the bug and recovers from it.
   arrangement inside a workspace is rebuilt, not restored. At most three times
   in ten minutes. `AUTO_RECOVER := false` turns it off.
 
+## Windows are gone after quitting GlazeWM
+
+GlazeWM 3.10.1 can crash on exit, and windows on workspaces that were not on
+screen stay hidden, unmanaged even after it starts again. `Alt+Shift+Ctrl+Escape`
+and the automatic recovery bring every window on screen before quitting. Quitting
+from the tray icon does not. If it already happened, restarting the application
+brings its window back.
+
 ## Nothing tiles the way it should
 
 Check the daemon is running. The bridge call above is the quickest test; if it

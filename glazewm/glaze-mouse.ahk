@@ -36,8 +36,11 @@ TITLEBAR_MAGNET := true
 ; Alt+drag does the same as Win+drag. AltSnap used to own it; a tiled window it
 ; moved never landed in a slot, so its own left and right drag are off now.
 ALT_DRAG := true
-DRAG_ALPHA := 235         ; opacity of a window while it is dragged, 255 = solid
-GLIDE_MS := 130           ; how long a released window takes to reach its slot
+; Anything under 255 makes Windows compose the window separately, which costs
+; frames in browsers and other heavy applications.
+DRAG_ALPHA := 255         ; opacity of a window while it is dragged, 255 = solid
+GLIDE_MS := 110           ; how long a released window takes to reach its slot
+ProcessSetPriority("AboveNormal")
 
 ; AutoHotkey waits 100 ms after every window it moves unless told otherwise,
 ; which alone turns a drag into ten frames a second.
@@ -706,13 +709,22 @@ MagnetDrag(id, hwnd, startX, startY) {
         try WinSetTransparent(DRAG_ALPHA, "ahk_id " . hwnd)
 
     cancelled := false
+    lifted := A_TickCount
+    lastX := "", lastY := ""
     while GetKeyState("LButton", "P") {
         if (GetKeyState("Escape", "P")) {
             cancelled := true
             break
         }
         MouseGetPos(&mx, &my)
-        PlaceWindow(hwnd, mx - offsetX, my - offsetY, width, height)
+        ; GlazeWM gives a window it floats a size of its own, shortly after. The
+        ; size is put back while that can still happen, and never later: sending
+        ; it every frame makes the application repaint every frame.
+        if (A_TickCount - lifted < 200)
+            PlaceWindow(hwnd, mx - offsetX, my - offsetY, width, height)
+        else if (mx != lastX || my != lastY)
+            MoveOnly(hwnd, mx - offsetX, my - offsetY)
+        lastX := mx, lastY := my
         NextFrame()
     }
 
@@ -748,6 +760,11 @@ PlaceWindow(hwnd, x, y, width, height) {
         , "uint", 0x4014 | (sameSize ? 0x1 : 0))
 }
 
+; NOSIZE | NOZORDER | NOACTIVATE | ASYNCWINDOWPOS
+MoveOnly(hwnd, x, y) {
+    DllCall("SetWindowPos", "ptr", hwnd, "ptr", 0, "int", x, "int", y, "int", 0, "int", 0, "uint", 0x4015)
+}
+
 ; Waits for the screen to show the next frame, whatever its refresh rate. Sleep
 ; alone rounds up to the 15 ms system timer.
 NextFrame() {
@@ -755,22 +772,23 @@ NextFrame() {
     Sleep(-1)
 }
 
-; Eases a window from where it is to a rectangle.
+; Eases a window to a place and only then gives it its size, so the application
+; repaints once and not on every frame.
 Glide(hwnd, x, y, width, height) {
     global GLIDE_MS
-    try WinGetPos(&fromX, &fromY, &fromW, &fromH, "ahk_id " . hwnd)
+    try WinGetPos(&fromX, &fromY, , , "ahk_id " . hwnd)
     catch
         return
     started := A_TickCount
     loop {
         t := Min(1, (A_TickCount - started) / GLIDE_MS)
         eased := 1 - (1 - t) ** 3
-        PlaceWindow(hwnd, Round(fromX + (x - fromX) * eased), Round(fromY + (y - fromY) * eased)
-            , Round(fromW + (width - fromW) * eased), Round(fromH + (height - fromH) * eased))
+        MoveOnly(hwnd, Round(fromX + (x - fromX) * eased), Round(fromY + (y - fromY) * eased))
         if (t >= 1)
             break
         NextFrame()
     }
+    PlaceWindow(hwnd, x, y, width, height)
 }
 
 ; The id of the tiled window whose title bar is under the pointer, or "". It runs
@@ -934,9 +952,10 @@ AltGrab() {
 ; Alt+Shift+B pins the focused window as the scratch window, or releases it.
 ; Alt+B brings it to the workspace you are on, or hides it.
 
-!+b:: Query("/scratch-pin?handle=" . WinExist("A"))
+$!+b:: Query("/scratch-pin?handle=" . WinExist("A"))
 
-!b:: {
+; `$` uses the keyboard hook: without it Alt+B never arrived on one laptop.
+$!b:: {
     if (Field(Query("/scratch-toggle"), "pinned") = "false")
         TrayTip("No window pinned: focus one and press Alt+Shift+B.", "GlazeSnap")
 }
@@ -956,6 +975,18 @@ recoveries := []
 
 if (AUTO_RECOVER)
     SetTimer(WatchForCorruption, 1000)
+
+; Brings every window on screen first, see `gather` in autotiling.mjs.
+Gather() {
+    Query("/gather")
+    Sleep(1500)
+}
+
+; Quitting GlazeWM by hand has the same risk, so it goes through here.
+$^!+Escape:: {
+    Gather()
+    SendCommand("wm-exit")
+}
 
 CorruptionDialog() {
     for hwnd in WinGetList("ahk_class #32770 ahk_exe glazewm.exe") {
@@ -996,6 +1027,7 @@ WatchForCorruption() {
         try WinClose(dialog)
         Sleep(100)
     }
+    Gather()
     SendCommand("wm-exit")
     if (ProcessWaitClose(pid, 5)) {
         ProcessClose(pid)

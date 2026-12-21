@@ -417,6 +417,7 @@ async function openBridge(client) {
  *   GET /slot?id=&x=&y=          the rectangle a drop at that point would give it
  *   GET /drop?id=&x=&y=          put it back by halving the window at that point
  *   GET /cancel?id=              put it back where it was
+ *   GET /gather                  bring every window on screen before GlazeWM exits
  *   GET /cmd?c=                  run a GlazeWM command verbatim
  *
  * `hwnd` is a hint, and an authoritative one: the caller already knows which
@@ -464,6 +465,11 @@ function buildServer(client, port) {
         res.end(JSON.stringify(await client.windowsOf(url.searchParams.get('process'))));
         return;
       }
+      if (url.pathname === '/gather') {
+        enqueue(() => client.gather());
+        res.end('{"ok":true}');
+        return;
+      }
       if (url.pathname === '/slot') {
         const at = (key) => Number(url.searchParams.get(key));
         res.end(JSON.stringify(await client.slotAt(url.searchParams.get('id'), at('x'), at('y'))));
@@ -476,7 +482,7 @@ function buildServer(client, port) {
         const action = {
           '/lift': () => client.lift(id),
           '/drop': () => client.drop(id, x, y),
-          '/cancel': () => client.send(`command --id ${id} set-tiling`),
+          '/cancel': () => client.cancel(id),
         }[url.pathname];
         // Answered before it is done: a caller that times out would ask again
         // and run the whole sequence twice.
@@ -543,6 +549,7 @@ class GlazeClient {
   #homes = new Map(); // window handle -> workspace name, to survive a WM restart
   #shares = new Map(); // window id -> its container and the sizes inside it
   scratch = null; // Win32 handle of the scratch window, kept across WM restarts
+  #lifted = new Map(); // window id -> where it was, to put it back on cancel
   #restoring = false;
 
   // null while unknown, then whether `focus --container-id <id>` works on this
@@ -1176,14 +1183,45 @@ class GlazeClient {
     return (await this.send('query workspaces'))?.workspaces ?? [];
   }
 
-  /** Takes a tiled window out of the layout, so the rest close over the gap. */
+  /**
+   * GlazeWM can crash on its way out, and windows on workspaces that are not
+   * on screen then stay hidden for good. So they are all brought to one that
+   * is, and the list of where they were is frozen so they can be sent back.
+   */
+  async gather() {
+    await this.rememberHomes();
+    this.#restoring = true;
+    const workspaces = await this.tree();
+    const shown = workspaces.find((w) => w.hasFocus) ?? workspaces.find((w) => w.isDisplayed);
+    if (!shown) return;
+    for (const workspace of workspaces) {
+      if (workspace.isDisplayed) continue;
+      const windows = (await this.send('query windows'))?.windows ?? [];
+      for (const window of windows) {
+        if (family([workspace], window.id)) {
+          await this.send(`command --id ${window.id} move --workspace ${shown.name}`);
+        }
+      }
+    }
+  }
+
+  /**
+   * Takes a tiled window out of the layout, so the rest close over the gap.
+   *
+   * It is first wrapped in a split of its own. GlazeWM remembers which
+   * container a floated window came from and puts it back there; a split that
+   * held only this window disappears with it, so there is nothing to go back
+   * to and `set-tiling` follows the focus instead. No window moves for this.
+   */
   async lift(id) {
     const at = family(await this.tree(), id);
+    if (at && tiles(at.parent).length > 1) {
+      const other = at.parent.tilingDirection === 'horizontal' ? 'vertical' : 'horizontal';
+      await this.send(`command --id ${id} set-tiling-direction ${other}`);
+    }
     await this.send(`command --id ${id} set-floating --centered=false --shown-on-top=true`);
-
-    // Its space goes back to the neighbour it shared a split with, as in
-    // dwindle, not a bit to everyone in the row.
     if (!at) return;
+
     // The daemon's own splits can leave a window alone inside one; what
     // matters is the first ancestor that has company.
     let { node: leaving, parent } = at;
@@ -1192,13 +1230,37 @@ class GlazeClient {
       ({ node: leaving, parent } = up);
     }
     const row = tiles(parent);
-    if (row.length < 3) return;
+    if (row.length < 2) return;
     const index = row.findIndex((node) => node.id === leaving.id);
     const heir = row[index === 0 ? 1 : index - 1];
+    if (heir.type === 'window') {
+      this.#lifted.set(id, {
+        host: heir.id,
+        before: index === 0,
+        axis: parent.tilingDirection,
+        was: { parent: parent.id, sizes: new Map(row.map((n) => [n.id, n.tilingSize])) },
+        share: row[index].tilingSize,
+      });
+    }
+
+    // Its space goes back to the neighbour it shared a split with, as in
+    // dwindle, not a bit to everyone in the row.
+    if (row.length < 3) return;
     const wanted = new Map(row.map((node) => [node.id, node.tilingSize]));
     wanted.set(heir.id, heir.tilingSize + row[index].tilingSize);
     wanted.delete(leaving.id);
     await this.share(parent.id, wanted);
+  }
+
+  /** Puts a lifted window back beside the neighbour that took its space. */
+  async cancel(id) {
+    const from = this.#lifted.get(id);
+    this.#lifted.delete(id);
+    if (!from || !family(await this.tree(), from.host)) {
+      return this.send(`command --id ${id} set-tiling`);
+    }
+    await this.insert(id, from.host, from.before, from.axis);
+    await this.send(`command focus --container-id ${id}`);
   }
 
   async windowByHandle(handle) {
@@ -1271,6 +1333,44 @@ class GlazeClient {
   }
 
   /**
+   * Tiles a floating window beside `host`, splitting along `axis`. Returns the
+   * host's container and sizes from just before, for `halve`.
+   */
+  async insert(id, host, before, axis) {
+    await this.send(`command focus --container-id ${host}`);
+    await this.send(`command --id ${host} set-tiling-direction ${axis}`);
+    const at = family(await this.tree(), host);
+    const was = at && {
+      parent: at.parent.id,
+      sizes: new Map(tiles(at.parent).map((node) => [node.id, node.tilingSize])),
+    };
+
+    // Sent together, so the window is not seen on the wrong side in between.
+    const swap = `command --id ${id} move --direction ${axis === 'horizontal' ? 'left' : 'up'}`;
+    await Promise.all([
+      this.send(`command --id ${id} set-tiling`),
+      before ? this.send(swap) : null,
+    ]);
+
+    // It should be beside the host. If GlazeWM put it back where it came from,
+    // leaving the workspace and returning makes it forget that place.
+    const now = await this.tree();
+    const landed = family(now, id);
+    if (landed && family(now, host)?.parent.id !== landed.parent.id) {
+      const spare = [...WORKSPACE_NAMES]
+        .reverse()
+        .find((name) => !now.some((w) => w.name === name && w.isDisplayed));
+      await this.send(`command --id ${id} set-floating --centered=false`);
+      await this.send(`command --id ${id} move --workspace ${spare}`);
+      await this.send(`command --id ${id} move --workspace ${landed.workspace.name}`);
+      await this.send(`command focus --container-id ${host}`);
+      await this.send(`command --id ${id} set-tiling`);
+      if (before) await this.send(swap);
+    }
+    return was;
+  }
+
+  /**
    * Hyprland's dwindle drop: the window under the pointer is cut in half along
    * its longer side and the dragged one takes the half the pointer is in.
    *
@@ -1278,7 +1378,8 @@ class GlazeClient {
    * the tree (glzr-io/glazewm#1186).
    */
   async drop(id, x, y) {
-    let workspaces = await this.tree();
+    this.#lifted.delete(id);
+    const workspaces = await this.tree();
     const dragged = family(workspaces, id);
     const under = workspaces.find((w) => w.isDisplayed && contains(w, x, y));
     if (!dragged || !under) return this.send(`command --id ${id} set-tiling`);
@@ -1292,46 +1393,19 @@ class GlazeClient {
         contains(w, x, y),
     );
 
-    // `set-tiling` puts a window back where it was before floating. GlazeWM
-    // forgets that place only when the window changes workspace, so it is sent
-    // away and brought back.
-    const spare = [...WORKSPACE_NAMES]
-      .reverse()
-      .find((name) => !workspaces.some((w) => w.name === name && w.isDisplayed));
-    if (spare) {
-      // Both at once: between the two the window is off screen.
-      await Promise.all([
-        this.send(`command --id ${id} move --workspace ${spare}`),
-        this.send(`command --id ${id} move --workspace ${under.name}`),
-      ]);
+    if (dragged.workspace.name !== under.name) {
+      await this.send(`command --id ${id} move --workspace ${under.name}`);
     }
-
     if (!target) {
       // An empty monitor, or the gap between tiles: it joins the workspace.
       await this.send(`command --id ${id} set-tiling`);
       return this.send(`command focus --container-id ${id}`);
     }
 
-    const before =
-      target.width > target.height
-        ? x < target.x + target.width / 2
-        : y < target.y + target.height / 2;
-    const axis = target.width > target.height ? 'horizontal' : 'vertical';
-
-    await this.send(`command focus --container-id ${target.id}`);
-    await this.send(`command --id ${target.id} set-tiling-direction ${axis}`);
-    const at = family(await this.tree(), target.id);
-    const was = at && {
-      parent: at.parent.id,
-      sizes: new Map(tiles(at.parent).map((node) => [node.id, node.tilingSize])),
-    };
-    await this.send(`command --id ${id} set-tiling`);
-
-    if (before) {
-      await this.send(
-        `command --id ${id} move --direction ${axis === 'horizontal' ? 'left' : 'up'}`,
-      );
-    }
+    const wide = target.width > target.height;
+    const before = wide ? x < target.x + target.width / 2 : y < target.y + target.height / 2;
+    const axis = wide ? 'horizontal' : 'vertical';
+    const was = await this.insert(id, target.id, before, axis);
     if (was) await this.halve(target.id, id, was);
     await this.send(`command focus --container-id ${id}`);
     log(`drop: ${id} ${before ? 'before' : 'after'} ${target.id}, ${axis}`);
