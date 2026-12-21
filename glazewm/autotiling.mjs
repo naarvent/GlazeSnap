@@ -412,6 +412,7 @@ async function openBridge(client) {
  *   GET /focused-workspace       name of the workspace you are on
  *   GET /place?...               float one window into a fraction of a workspace
  *   GET /lift?id=                take a tiled window out of the layout to drag it
+ *   GET /slot?id=&x=&y=          the rectangle a drop at that point would give it
  *   GET /drop?id=&x=&y=          put it back by halving the window at that point
  *   GET /cancel?id=              put it back where it was
  *   GET /cmd?c=                  run a GlazeWM command verbatim
@@ -459,6 +460,11 @@ function buildServer(client, port) {
       }
       if (url.pathname === '/windows') {
         res.end(JSON.stringify(await client.windowsOf(url.searchParams.get('process'))));
+        return;
+      }
+      if (url.pathname === '/slot') {
+        const at = (key) => Number(url.searchParams.get(key));
+        res.end(JSON.stringify(await client.slotAt(url.searchParams.get('id'), at('x'), at('y'))));
         return;
       }
       if (['/lift', '/drop', '/cancel'].includes(url.pathname)) {
@@ -1181,6 +1187,28 @@ class GlazeClient {
     await this.share(parent.id, wanted);
   }
 
+  /** Where a window released at (x, y) is about to end up. */
+  async slotAt(id, x, y) {
+    const workspace = (await this.tree()).find((w) => w.isDisplayed && contains(w, x, y));
+    if (!workspace) return { found: false };
+    const windows = (await this.send('query windows'))?.windows ?? [];
+    const target = windows.find(
+      (w) =>
+        w.id !== id &&
+        w.displayState === 'shown' &&
+        w.state?.type === 'tiling' &&
+        contains(w, x, y),
+    );
+    if (!target) return { found: false };
+
+    const box = { found: true, x: target.x, y: target.y, width: target.width, height: target.height };
+    const [pos, size, point] =
+      target.width > target.height ? ['x', 'width', x] : ['y', 'height', y];
+    box[size] = Math.round((target[size] - PLACE_GAP) / 2);
+    if (point >= target[pos] + target[size] / 2) box[pos] = target[pos] + target[size] - box[size];
+    return box;
+  }
+
   /**
    * Hyprland's dwindle drop: the window under the pointer is cut in half along
    * its longer side and the dragged one takes the half the pointer is in.
@@ -1210,8 +1238,11 @@ class GlazeClient {
       .reverse()
       .find((name) => !workspaces.some((w) => w.name === name && w.isDisplayed));
     if (spare) {
-      await this.send(`command --id ${id} move --workspace ${spare}`);
-      await this.send(`command --id ${id} move --workspace ${under.name}`);
+      // Both at once: between the two the window is off screen.
+      await Promise.all([
+        this.send(`command --id ${id} move --workspace ${spare}`),
+        this.send(`command --id ${id} move --workspace ${under.name}`),
+      ]);
     }
 
     if (!target) {

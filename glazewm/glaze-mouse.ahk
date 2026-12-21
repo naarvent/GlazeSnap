@@ -36,7 +36,12 @@ TITLEBAR_MAGNET := true
 ; Alt+drag does the same as Win+drag. AltSnap used to own it; a tiled window it
 ; moved never landed in a slot, so its own left and right drag are off now.
 ALT_DRAG := true
-DRAG_ALPHA := 220         ; opacity of a window while it is dragged, 255 = solid
+DRAG_ALPHA := 235         ; opacity of a window while it is dragged, 255 = solid
+GLIDE_MS := 130           ; how long a released window takes to reach its slot
+
+; AutoHotkey waits 100 ms after every window it moves unless told otherwise,
+; which alone turns a drag into ten frames a second.
+SetWinDelay(-1)
 RESIZE_STEP := 4       ; % change per step
 PX_PER_STEP := 28      ; px of mouse travel worth one resize step
 
@@ -697,7 +702,8 @@ MagnetDrag(id, hwnd, startX, startY) {
     WinGetPos(&wx, &wy, &width, &height, "ahk_id " . hwnd)
     offsetX := startX - wx, offsetY := startY - wy
     Query("/lift?id=" . id)
-    try WinSetTransparent(DRAG_ALPHA, "ahk_id " . hwnd)
+    if (DRAG_ALPHA < 255)
+        try WinSetTransparent(DRAG_ALPHA, "ahk_id " . hwnd)
 
     cancelled := false
     while GetKeyState("LButton", "P") {
@@ -706,14 +712,65 @@ MagnetDrag(id, hwnd, startX, startY) {
             break
         }
         MouseGetPos(&mx, &my)
-        try WinMove(mx - offsetX, my - offsetY, width, height, "ahk_id " . hwnd)
-        Sleep(10)
+        PlaceWindow(hwnd, mx - offsetX, my - offsetY, width, height)
+        NextFrame()
     }
-    try WinSetTransparent("Off", "ahk_id " . hwnd)
+
+    ; Glide into the slot before the layout takes over, so the window arrives
+    ; instead of teleporting.
     MouseGetPos(&endX, &endY)
+    if (cancelled) {
+        Glide(hwnd, wx, wy, width, height)
+    } else {
+        slot := Query("/slot?id=" . id . "&x=" . endX . "&y=" . endY)
+        if (Field(slot, "found") = "true")
+            Glide(hwnd, Field(slot, "x") + 0, Field(slot, "y") + 0, Field(slot, "width") + 0, Field(slot, "height") + 0)
+    }
+    if (DRAG_ALPHA < 255)
+        try WinSetTransparent("Off", "ahk_id " . hwnd)
     Query(cancelled ? "/cancel?id=" . id : "/drop?id=" . id . "&x=" . endX . "&y=" . endY)
     KeyWait("LButton")
     return true
+}
+
+; Moves a window without waiting for it to answer, so a busy application cannot
+; make the drag stutter. The size is only sent when it differs: resizing makes a
+; window repaint everything, moving it does not.
+PlaceWindow(hwnd, x, y, width, height) {
+    try WinGetPos(&cx, &cy, &cw, &ch, "ahk_id " . hwnd)
+    catch
+        return
+    sameSize := (cw = width && ch = height)
+    if (sameSize && cx = x && cy = y)
+        return
+    ; NOZORDER | NOACTIVATE | ASYNCWINDOWPOS, plus NOSIZE when nothing changes
+    DllCall("SetWindowPos", "ptr", hwnd, "ptr", 0, "int", x, "int", y, "int", width, "int", height
+        , "uint", 0x4014 | (sameSize ? 0x1 : 0))
+}
+
+; Waits for the screen to show the next frame, whatever its refresh rate. Sleep
+; alone rounds up to the 15 ms system timer.
+NextFrame() {
+    DllCall("dwmapi\DwmFlush")
+    Sleep(-1)
+}
+
+; Eases a window from where it is to a rectangle.
+Glide(hwnd, x, y, width, height) {
+    global GLIDE_MS
+    try WinGetPos(&fromX, &fromY, &fromW, &fromH, "ahk_id " . hwnd)
+    catch
+        return
+    started := A_TickCount
+    loop {
+        t := Min(1, (A_TickCount - started) / GLIDE_MS)
+        eased := 1 - (1 - t) ** 3
+        PlaceWindow(hwnd, Round(fromX + (x - fromX) * eased), Round(fromY + (y - fromY) * eased)
+            , Round(fromW + (width - fromW) * eased), Round(fromH + (height - fromH) * eased))
+        if (t >= 1)
+            break
+        NextFrame()
+    }
 }
 
 ; The id of the tiled window whose title bar is under the pointer, or "". It runs
