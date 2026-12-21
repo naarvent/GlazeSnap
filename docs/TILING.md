@@ -32,24 +32,24 @@ always correct *before* the next window arrives.
 
 `Alt+J` is still there as a manual override when you want the other axis.
 
-## Rebalancing on close
+## Halves, not thirds
 
-Closing a window is the harder half. Its sibling absorbs the space, and the
-container can be left with a direction that no longer suits its shape — two
-windows stacked vertically inside a gap that is now wide and short.
+When the direction already matches, GlazeWM adds the new window to the row and
+shares it out equally: three thirds where `dwindle` makes a half and two
+quarters. The daemon notices and gives the new window half of its neighbour's
+size instead, leaving the others as they were.
 
-On `window_unmanaged` the daemon walks the container tree and flips any
-container whose direction disagrees with its own proportions. No window changes
-place: only the axis turns. This is what komorebi does when it rebuilds the BSP.
+## Splits stay put
 
-Two details that matter:
+Closing a window never turns a split, like `preserve_split` in Hyprland. What
+you arranged stays arranged; `Alt+J` turns a split by hand.
 
-- **One change per pass, re-querying in between.** Changing a container
-  recomputes the geometry of everything beneath it, so the children have to be
-  judged on the new numbers rather than the stale ones. Six passes maximum,
-  which is deeper than any layout anyone actually uses.
-- **Only containers with more than one child.** A container with a single child
-  has no meaningful direction.
+## Dragging
+
+A dragged window leaves the layout, and on release halves the window under the
+pointer along its longer side, taking the half the pointer is in. So dropping
+into the left part of a wide window puts it to the left, and into the bottom of
+a tall one puts it underneath. See [Mouse](MOUSE.md).
 
 ## What it cannot do
 
@@ -60,8 +60,8 @@ slot. The nearest thing is floating the window with `Alt+F`.
 **Changing the direction of existing siblings.** Setting a direction when a
 container already has siblings wraps the focused window in a *new* split
 container instead of reorienting the existing ones. That is why the layout is
-built by setting the direction before insertion, and repaired afterwards by
-walking the tree, rather than by rearranging on the fly.
+built by setting the direction before insertion rather than by rearranging
+on the fly.
 
 ## Watching it work
 
@@ -72,7 +72,7 @@ Get-Content ~\.glzr\glazewm\autotiling.log -Wait -Tail 20
 ```
 focus_changed: "Terminal" 951x1032 — vertical -> horizontal
 window_managed+focus_changed: "Terminal" 951x513 — horizontal -> vertical
-rebalance: split vertical -> horizontal
+drop: 1f3a after 9c2e, horizontal
 ```
 
 Each line is one decision: the event that triggered it, the focused window with

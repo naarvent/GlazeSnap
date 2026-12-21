@@ -9,7 +9,7 @@ tripping me up after moving over from Hyprland, none of which GlazeWM ships:
 | | |
 |---|---|
 | **BSP layout** | GlazeWM always splits the same way. A small daemon sets the split axis from the shape of the focused window, so the screen partitions like komorebi or bspwm. [How it works](docs/TILING.md) |
-| **Mouse gestures on tiled windows** | `Win` or `Alt`+drag to move, right-drag to resize, tiled windows included, with a preview of where the window will land. [How it works](docs/MOUSE.md) |
+| **Mouse gestures on tiled windows** | `Win` or `Alt`+drag to move, right-drag to resize, tiled windows included; a dragged window splits whatever you drop it on, as in Hyprland. [How it works](docs/MOUSE.md) |
 | **Touchpad workspace swipe** | Slide three fingers sideways and the workspace changes, the way GNOME and Hyprland do; add `Alt`+`Shift` and the focused window comes along. Needs a Precision Touchpad, and Windows' own three-finger swipe turned off (one command, and `-Restore` gives it back). [How it works](docs/MOUSE.md#touchpad-swipe) |
 | **The taskbar over fullscreen games** | Switch workspace, come back, push the mouse down, and an auto-hidden taskbar slides up over your game. Fixed, after finding out that the obvious API for it does nothing. [The whole story](docs/FULLSCREEN-GAMES.md) |
 | **Follow the window you just moved** | `Alt+Shift+<n>` sends a window to a workspace *and takes you along*, the way komorebi does. |

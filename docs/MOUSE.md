@@ -11,10 +11,10 @@ bindm = SUPER, mouse:273, resizewindow    ->  Win + right drag
 
 `Alt` + left or right drag does the same (`ALT_DRAG`). Both work on **tiled**
 windows, which is the part AltSnap cannot do. A tiled window dragged by `Win`,
-`Alt` or its title bar is not moved while you drag: an outline shows where it
-will land and it goes there on release. A short pull towards a neighbour is
-enough (`FLICK_PX`); pointing at any other tile picks that one. `Escape`, or
-going back to where you started, cancels.
+`Alt` or its title bar behaves as in Hyprland: it leaves the layout, the others
+close over the gap, and it follows the mouse. On release the window under the
+pointer is halved along its longer side and the dragged one takes the half the
+pointer is in. `Escape` puts it back.
 
 `glaze-mouse.ahk` also owns [hover focus](#hover-focus), Hyprland's
 `follow_mouse`, and the [touchpad swipe](#touchpad-swipe), Hyprland's

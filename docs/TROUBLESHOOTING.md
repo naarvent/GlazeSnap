@@ -37,8 +37,8 @@ GlazeWM; it stays out of the way of the bug and recovers from it.
   drags to GlazeWM, which then tried to drop the window itself. The shipped
   `AltSnap.ini` sets it to `0` and leaves `Alt`+drag to this repository.
 - **Avoidance.** `Alt`+drag, `Win`+drag and title-bar drags of tiled windows are handled by
-  `glaze-mouse.ahk`: a coloured preview shows the target and the window is moved
-  there with tree commands on release. `Escape` cancels. GlazeWM never sees a
+  `glaze-mouse.ahk`: the window is floated, moved by the script and tiled
+  again with tree commands on release. `Escape` cancels. GlazeWM never sees a
   drag. `TITLEBAR_MAGNET := false` turns the title-bar half off.
 - **Not covered.** Applications that draw a title bar Windows does not report as
   one, browser tabs torn off into a new window, and drags by other tools.

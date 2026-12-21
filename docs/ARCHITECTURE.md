@@ -168,7 +168,7 @@ it, and window openings were never processed at all. That bug was invisible for 
 while: the layout still looked plausible, just never quite right.
 
 Order matters inside a burst. Popups are dealt with first, because floating one
-takes it out of the tree and both the split direction and the rebalance should
+takes it out of the tree and both the split direction and the sizes should
 be decided on the tree that is left — otherwise the split axis is set from the
 shape of a dialog.
 

@@ -60,12 +60,11 @@ gaps:
   # space between a window and the screen edge look identical.
   inner_gap: '10px'
 
-  # Top is 0 because a status bar registered as a Windows app bar already
-  # reserves its strip of the work area, and GlazeWM tiles inside what is left.
-  # If your bar does not reserve work area (Zebar does not), put its height
-  # here instead.
+  # The same on all four sides. A status bar registered as a Windows app bar
+  # already reserves its strip of the work area; if yours does not (Zebar does
+  # not), add its height to the top.
   outer_gap:
-    top: '0px'
+    top: '10px'
     right: '10px'
     bottom: '10px'
     left: '10px'
@@ -137,9 +136,6 @@ window_rules:
     match:
       # Ignore Zebar windows.
       - window_process: { equals: 'zebar' }
-
-      # The drop preview drawn by glaze-mouse.ahk.
-      - window_title: { equals: 'GlazeSnapPreview' }
 
       # Ignore picture-in-picture windows.
       - window_title: { regex: '[Pp]icture.in.[Pp]icture' }

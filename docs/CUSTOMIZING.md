@@ -135,9 +135,9 @@ Same [path rules](#paths-with-spaces) apply.
 
 Ordinary GlazeWM configuration, all in `config.yaml` and commented inline:
 
-- `gaps.inner_gap` / `outer_gap` — `outer_gap.top` is `0` because a status bar
-  registered as a Windows app bar already reserves its strip of the work area.
-  If your bar does not reserve work area (Zebar does not), put its height there.
+- `gaps.inner_gap` / `outer_gap` — `outer_gap.top` matches the
+  other sides; a status bar registered as a Windows app bar reserves its own
+  strip. If your bar does not (Zebar does not), add its height there.
 - `window_effects` — the border colour on the focused window.
 - `window_rules` — applications that misbehave when tiled. The shipped list
   covers PowerToys, Office and picture-in-picture windows. Add yours with
