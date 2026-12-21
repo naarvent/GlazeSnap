@@ -70,7 +70,7 @@ restarting on a different port mid-session.
 | `/ping` | `{ok, service: "glazesnap", port, pid, focusById}` — identifies the daemon, used to resolve the port |
 | `/state?x=&y=&hwnd=` | which window is at that screen point, and whether it is tiled |
 | `/focus?x=&y=&hwnd=` | focuses what is at that point; the workspace if no window is |
-| `/cmd?c=` | runs a GlazeWM command verbatim |
+| `/cmd?c=` | runs a GlazeWM command (`shell-exec` is refused) |
 | `/windows?process=` | windows of a process, with their handles |
 | `/focused-workspace` | the workspace you are on |
 | `/place?handle=&ws=&fx=&fy=&fw=&fh=&fit=` | floats one window into a fraction of a workspace |

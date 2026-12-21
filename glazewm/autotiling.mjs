@@ -38,6 +38,9 @@ const MAX_RETRIES = 10; // roughly two minutes of backoff before giving up
 const SETTLE_MS = 300; // let the WM finish moving things before we look
 // A GlazeWM stuck behind an error dialog accepts a request and never answers.
 const REPLY_TIMEOUT_MS = 4000;
+const GATHER_HOLD_MS = 15_000;
+// GlazeWM sends no event for a resize, so the sizes are read again now and then.
+const RESNAP_MS = 2000;
 
 // --- placement ---------------------------------------------------------
 const PLACE_GAP = 10; // px around a placed window, matches inner_gap
@@ -420,7 +423,7 @@ async function openBridge(client) {
  *   GET /togglesplit             flip the split of the focused window
  *   GET /pointer?x=&y=           where new windows should open
  *   GET /gather                  bring every window on screen before GlazeWM exits
- *   GET /cmd?c=                  run a GlazeWM command verbatim
+ *   GET /cmd?c=                  run a GlazeWM command, except shell-exec
  *
  * `hwnd` is a hint, and an authoritative one: the caller already knows which
  * window Windows says is under the cursor, which settles the Z order that a
@@ -430,6 +433,16 @@ function buildServer(client, port) {
   return createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     res.setHeader('Content-Type', 'application/json');
+
+    // Listening on 127.0.0.1 keeps the network out, not the browser: any web
+    // page can make it request this address. Browsers label what they send, and
+    // the Host check stops a domain that was pointed at 127.0.0.1.
+    const host = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host ?? '');
+    if (!host || req.headers.origin || req.headers['sec-fetch-site']) {
+      res.statusCode = 403;
+      res.end('{"error":"not for web pages"}');
+      return;
+    }
 
     try {
       if (url.pathname === '/ping') {
@@ -535,6 +548,12 @@ function buildServer(client, port) {
       }
       if (url.pathname === '/cmd') {
         const command = url.searchParams.get('c') ?? '';
+        // Nothing here starts programs through the bridge.
+        if (/shell-exec/i.test(command)) {
+          res.statusCode = 403;
+          res.end('{"error":"shell-exec is not accepted"}');
+          return;
+        }
         await client.send(`command ${command}`);
         res.end('{"ok":true}');
         return;
@@ -713,6 +732,19 @@ class GlazeClient {
     }
     this.#homes = homes;
     this.#shares = shares;
+  }
+
+  /**
+   * Refreshes the remembered sizes, so that closing a window does not bring back
+   * the ones from before a resize. Only while the set of windows is unchanged:
+   * a window that just opened or closed still has to be judged against before.
+   */
+  async refreshSizes() {
+    if (this.#restoring || this.#lifted.size > 0 || !this.connected) return;
+    const windows = (await this.send('query windows'))?.windows;
+    if (!windows || windows.length !== this.#shares.size) return;
+    if (!windows.every((window) => this.#shares.has(window.id))) return;
+    await this.rememberHomes();
   }
 
   /**
@@ -1212,6 +1244,12 @@ class GlazeClient {
   async gather() {
     await this.rememberHomes();
     this.#restoring = true;
+    // If GlazeWM does not exit after all, carry on rather than stay frozen. A
+    // new connection clears the flag itself, after restoring.
+    const socket = this.#ws;
+    setTimeout(() => {
+      if (this.#ws === socket && this.connected) this.#restoring = false;
+    }, GATHER_HOLD_MS);
     const workspaces = await this.tree();
     const shown = workspaces.find((w) => w.hasFocus) ?? workspaces.find((w) => w.isDisplayed);
     if (!shown) return;
@@ -1758,6 +1796,10 @@ try {
 } catch {
   log(`could not write ${PORT_FILE}, clients will have to probe for the port`);
 }
+
+setInterval(() => {
+  if (pending.size === 0) enqueue(() => client.refreshSizes());
+}, RESNAP_MS);
 
 log('--- autotiling started ---');
 log(`HTTP bridge listening on 127.0.0.1:${bridge.port}`);

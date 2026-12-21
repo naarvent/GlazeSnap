@@ -857,6 +857,9 @@ FocusUnderPointer() {
 ~$!+Down:: WarpToFocused()
 
 WarpToFocused() {
+    ; Without the WM these keys belong to the application, and so does the pointer.
+    if (!ProcessExist("glazewm.exe"))
+        return
     Sleep(120)
     try {
         WinGetPos(&x, &y, &width, &height, "A")
@@ -871,11 +874,13 @@ $!j:: Query("/togglesplit")
 !WheelDown:: SendCommand("focus --next-active-workspace")
 !WheelUp:: SendCommand("focus --prev-active-workspace")
 
-; SUPER+SHIFT+Q: ends the process, unsaved work included. The shell is only
-; closed, never killed.
+; SUPER+SHIFT+Q: ends the process, unsaved work included. The shell and Store
+; apps are only closed, never killed.
 $!+q:: {
     try {
-        if (WinGetProcessName("A") = "explorer.exe")
+        ; ApplicationFrameHost draws the frame of every Store app at once.
+        process := WinGetProcessName("A")
+        if (process = "explorer.exe" || process = "ApplicationFrameHost.exe")
             WinClose("A")
         else
             ProcessClose(WinGetPID("A"))
