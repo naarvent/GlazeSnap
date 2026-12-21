@@ -37,7 +37,11 @@ TITLEBAR_MAGNET := true
 ; moved never landed in a slot, so its own left and right drag are off now.
 ALT_DRAG := true
 PREVIEW_COLOR := "CBA6F7" ; where a dragged window will land
-PREVIEW_ALPHA := 70       ; 0-255
+PREVIEW_ALPHA := 36       ; fill opacity, 0-255; the outline is solid
+PREVIEW_BORDER := 2       ; outline width in px
+PREVIEW_RADIUS := 12      ; corner radius in px
+PREVIEW_GLIDE := 0.45     ; how fast the outline travels, 1 = jumps
+FLICK_PX := 60            ; same as SNAP_FLICK in autotiling.mjs
 RESIZE_STEP := 4       ; % change per step
 PX_PER_STEP := 28      ; px of mouse travel worth one resize step
 
@@ -677,12 +681,13 @@ DragMove(state) {
 
 ; ------------------------------------------------------------------- magnet
 
-; Follows a drag of a tiled window: highlights the slot under the pointer and,
-; on release, asks the daemon to take the window there. The window itself does
-; not move meanwhile, so GlazeWM never sees a drag. Escape cancels.
+; Follows a drag of a tiled window: outlines the slot it would take and, on
+; release, asks the daemon to take it there. A short pull towards a neighbour is
+; enough. The window itself does not move meanwhile, so GlazeWM never sees a
+; drag. Escape, or going back to where you started, cancels.
 MagnetDrag(id, startX, startY) {
-    global DRAG_THRESHOLD
-    last := ""
+    global DRAG_THRESHOLD, FLICK_PX, PREVIEW_GLIDE
+    answer := "", shown := "", lastX := "", lastY := ""
     moved := false
     while GetKeyState("LButton", "P") {
         if (GetKeyState("Escape", "P")) {
@@ -696,27 +701,47 @@ MagnetDrag(id, startX, startY) {
             continue
         }
         moved := true
-        answer := Query("/drop?id=" . id . "&x=" . mx . "&y=" . my)
-        if (answer != last) {
-            last := answer
-            if (Field(answer, "found") = "true")
-                ShowPreview(Field(answer, "x"), Field(answer, "y"), Field(answer, "width"), Field(answer, "height"))
-            else
-                HidePreview()
+        if (mx != lastX || my != lastY) {
+            lastX := mx, lastY := my
+            answer := Query("/drop?id=" . id . "&x=" . mx . "&y=" . my . "&sx=" . startX . "&sy=" . startY)
         }
-        Sleep(30)
+        if (Field(answer, "found") = "true") {
+            goal := [Field(answer, "x") + 0, Field(answer, "y") + 0, Field(answer, "width") + 0, Field(answer, "height") + 0]
+            ; The first outline grows out of the middle of its slot, later
+            ; ones glide from the slot before.
+            if (!shown)
+                shown := [goal[1] + goal[3] * 0.05, goal[2] + goal[4] * 0.05, goal[3] * 0.9, goal[4] * 0.9]
+            settled := true
+            loop 4 {
+                gap := goal[A_Index] - shown[A_Index]
+                if (Abs(gap) >= 1)
+                    shown[A_Index] += gap * PREVIEW_GLIDE, settled := false
+                else if (gap)
+                    shown[A_Index] := goal[A_Index], settled := false
+            }
+            if (!settled)
+                DrawPreview(Round(shown[1]), Round(shown[2]), Round(shown[3]), Round(shown[4]))
+        } else if (shown) {
+            HidePreview()
+            shown := ""
+        }
+        Sleep(10)
     }
     HidePreview()
     if (!moved)
         return false
 
     MouseGetPos(&endX, &endY)
-    if (Field(last, "found") = "true") {
-        Debug("snap -> " . Query("/snap?id=" . id . "&x=" . endX . "&y=" . endY))
+    answer := Query("/drop?id=" . id . "&x=" . endX . "&y=" . endY . "&sx=" . startX . "&sy=" . startY)
+    if (Field(answer, "found") = "true") {
+        Debug("snap -> " . Query("/snap?id=" . id . "&x=" . Field(answer, "tx") . "&y=" . Field(answer, "ty")))
         return true
     }
-    ; Released over its own tile: the drag is read as a direction.
+    ; No neighbour that way: a long enough pull is still a direction, which is
+    ; how a window reaches the next monitor or changes the split.
     dx := endX - startX, dy := endY - startY
+    if (Max(Abs(dx), Abs(dy)) < FLICK_PX)
+        return true
     direction := Abs(dx) > Abs(dy)
         ? (dx > 0 ? "right" : "left")
         : (dy > 0 ? "down" : "up")
@@ -724,26 +749,75 @@ MagnetDrag(id, startX, startY) {
     return true
 }
 
-; Click-through, never activated, and ignored by name in config.yaml.
+; A layered window: click-through, never activated, and ignored by name in
+; config.yaml. It is painted by DrawPreview, so it can have soft corners and an
+; outline more opaque than its fill.
 Preview() {
     static pane := ""
-    global PREVIEW_COLOR, PREVIEW_ALPHA
-    if (!pane) {
-        pane := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x20 +E0x08000000 -DPIScale", "GlazeSnapPreview")
-        pane.BackColor := PREVIEW_COLOR
-        WinSetTransparent(PREVIEW_ALPHA, pane)
-        ; Rounded corners; does nothing before Windows 11.
-        try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", pane.Hwnd, "uint", 33, "int*", 2, "uint", 4)
-    }
+    if (!pane)
+        pane := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x80000 +E0x20 +E0x08000000 -DPIScale", "GlazeSnapPreview")
     return pane
-}
-
-ShowPreview(x, y, width, height) {
-    Preview().Show("NA x" . x . " y" . y . " w" . width . " h" . height)
 }
 
 HidePreview() {
     Preview().Hide()
+}
+
+; Paints a rounded, translucent rectangle with GDI+ and puts the window there.
+DrawPreview(x, y, width, height) {
+    global PREVIEW_COLOR, PREVIEW_ALPHA, PREVIEW_BORDER, PREVIEW_RADIUS
+    static token := 0
+    if (!token) {
+        DllCall("LoadLibrary", "str", "gdiplus")
+        startup := Buffer(A_PtrSize = 8 ? 24 : 16, 0)
+        NumPut("uint", 1, startup)
+        DllCall("gdiplus\GdiplusStartup", "ptr*", &token, "ptr", startup, "ptr", 0)
+    }
+    if (width < 8 || height < 8)
+        return
+
+    screen := DllCall("GetDC", "ptr", 0, "ptr")
+    memory := DllCall("CreateCompatibleDC", "ptr", screen, "ptr")
+    info := Buffer(40, 0)   ; BITMAPINFOHEADER, 32 bit, top-down
+    NumPut("uint", 40, "int", width, "int", -height, "ushort", 1, "ushort", 32, info)
+    bits := 0
+    bitmap := DllCall("CreateDIBSection", "ptr", memory, "ptr", info, "uint", 0, "ptr*", &bits, "ptr", 0, "uint", 0, "ptr")
+    previous := DllCall("SelectObject", "ptr", memory, "ptr", bitmap, "ptr")
+
+    graphics := 0, path := 0, brush := 0, pen := 0
+    DllCall("gdiplus\GdipCreateFromHDC", "ptr", memory, "ptr*", &graphics)
+    DllCall("gdiplus\GdipSetSmoothingMode", "ptr", graphics, "int", 4)   ; antialias
+    DllCall("gdiplus\GdipCreatePath", "int", 0, "ptr*", &path)
+    inset := PREVIEW_BORDER / 2
+    corner := Min(PREVIEW_RADIUS * 2, width - PREVIEW_BORDER, height - PREVIEW_BORDER)
+    right := width - inset - corner, bottom := height - inset - corner
+    for arc in [[inset, inset, 180], [right, inset, 270], [right, bottom, 0], [inset, bottom, 90]]
+        DllCall("gdiplus\GdipAddPathArc", "ptr", path, "float", arc[1], "float", arc[2]
+            , "float", corner, "float", corner, "float", arc[3], "float", 90)
+    DllCall("gdiplus\GdipClosePathFigure", "ptr", path)
+
+    color := Integer("0x" . PREVIEW_COLOR)
+    DllCall("gdiplus\GdipCreateSolidFill", "uint", (PREVIEW_ALPHA << 24) | color, "ptr*", &brush)
+    DllCall("gdiplus\GdipFillPath", "ptr", graphics, "ptr", brush, "ptr", path)
+    DllCall("gdiplus\GdipCreatePen1", "uint", 0xFF000000 | color, "float", PREVIEW_BORDER, "int", 2, "ptr*", &pen)
+    DllCall("gdiplus\GdipDrawPath", "ptr", graphics, "ptr", pen, "ptr", path)
+
+    position := Buffer(8), size := Buffer(8)
+    NumPut("int", x, "int", y, position)
+    NumPut("int", width, "int", height, size)
+    pane := Preview()
+    DllCall("UpdateLayeredWindow", "ptr", pane.Hwnd, "ptr", screen, "ptr", position, "ptr", size
+        , "ptr", memory, "int64*", 0, "uint", 0, "uint*", 0x01FF0000, "uint", 2)   ; per-pixel alpha
+    pane.Show("NA")
+
+    DllCall("gdiplus\GdipDeletePen", "ptr", pen)
+    DllCall("gdiplus\GdipDeleteBrush", "ptr", brush)
+    DllCall("gdiplus\GdipDeletePath", "ptr", path)
+    DllCall("gdiplus\GdipDeleteGraphics", "ptr", graphics)
+    DllCall("SelectObject", "ptr", memory, "ptr", previous)
+    DllCall("DeleteObject", "ptr", bitmap)
+    DllCall("DeleteDC", "ptr", memory)
+    DllCall("ReleaseDC", "ptr", 0, "ptr", screen)
 }
 
 ; The id of the tiled window whose title bar is under the pointer, or "". It runs

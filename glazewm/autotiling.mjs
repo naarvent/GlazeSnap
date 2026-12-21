@@ -45,6 +45,7 @@ const PLACE_GAP = 10; // px around a placed window, matches inner_gap
 
 // --- snap --------------------------------------------------------------
 const SNAP_STEPS = 8; // `move --direction` calls before giving up on a target
+const SNAP_FLICK = 60; // px of travel that pick the neighbour in that direction
 const PLACE_MIN = { width: 160, height: 100 }; // never ask for a slit
 // A caller usually places a window it has just launched, so the window may not
 // exist yet when the request arrives. Wait rather than fail.
@@ -330,6 +331,23 @@ function locate(workspaces, matches) {
   return null;
 }
 
+/**
+ * The closest window on one side of another, picked by which way a drag went.
+ * A window that shares some of that side beats a nearer diagonal one.
+ */
+function neighbour(own, windows, dx, dy) {
+  const [axis, size, cross, crossSize, sign] =
+    Math.abs(dx) > Math.abs(dy)
+      ? ['x', 'width', 'y', 'height', Math.sign(dx)]
+      : ['y', 'height', 'x', 'width', Math.sign(dy)];
+  const centre = (w) => w[axis] + w[size] / 2;
+  const apart = (w) =>
+    Math.max(0, w[cross] - (own[cross] + own[crossSize]), own[cross] - (w[cross] + w[crossSize]));
+  return windows
+    .filter((w) => (centre(w) - centre(own)) * sign > 1)
+    .sort((a, b) => apart(a) - apart(b) || (centre(a) - centre(b)) * sign)[0];
+}
+
 /** Is whatever holds this port one of us? */
 async function isOurBridge(port) {
   try {
@@ -433,7 +451,10 @@ function buildServer(client, port) {
         const id = url.searchParams.get('id');
         const x = Number(url.searchParams.get('x'));
         const y = Number(url.searchParams.get('y'));
-        const answer = url.pathname === '/drop' ? client.dropAt(id, x, y) : client.snap(id, x, y);
+        const sx = Number(url.searchParams.get('sx') ?? NaN);
+        const sy = Number(url.searchParams.get('sy') ?? NaN);
+        const answer =
+          url.pathname === '/drop' ? client.dropAt(id, x, y, sx, sy) : client.snap(id, x, y);
         res.end(JSON.stringify(await answer));
         return;
       }
@@ -1107,28 +1128,46 @@ class GlazeClient {
   }
 
   /**
-   * What lies under a drag: another tiled window, or a monitor with no tile at
-   * that point. The mouse script draws its preview from this answer.
+   * Where a drag would take a window. Pointing at another tile chooses it, and
+   * so does a short pull towards it from (sx, sy), where the drag started:
+   * nobody should have to carry the pointer across the screen. The answer has
+   * the rectangle to preview and the point (tx, ty) to snap to.
    */
-  async dropAt(id, x, y) {
+  async dropAt(id, x, y, sx, sy) {
     const workspaces = (await this.send('query workspaces'))?.workspaces ?? [];
     const workspace = workspaces.find((w) => w.isDisplayed && contains(w, x, y));
     if (!workspace) return { found: false };
 
     const windows = (await this.send('query windows'))?.windows ?? [];
-    const target = windows.find(
-      (w) =>
-        w.id !== id &&
-        w.displayState === 'shown' &&
-        w.state?.type === 'tiling' &&
-        contains(w, x, y),
+    const others = windows.filter(
+      (w) => w.id !== id && w.displayState === 'shown' && w.state?.type === 'tiling',
     );
-    const own = locate([workspace], (node) => node.id === id);
-    // Over its own tile there is nowhere to go.
-    if (!target && own && contains(own.window, x, y)) return { found: false };
+    const answer = (name, { x: left, y: top, width, height }) => ({
+      found: true,
+      workspace: name,
+      x: left,
+      y: top,
+      width,
+      height,
+      tx: Math.round(left + width / 2),
+      ty: Math.round(top + height / 2),
+    });
 
-    const { x: left, y: top, width, height } = target ?? workspace;
-    return { found: true, workspace: workspace.name, x: left, y: top, width, height };
+    const pointed = others.find((w) => contains(w, x, y));
+    if (pointed) return answer(workspace.name, pointed);
+
+    const home = locate(workspaces, (node) => node.id === id);
+    if (!home) return { found: false };
+    // Another monitor with nothing under the pointer: the whole of it.
+    if (home.workspace.name !== workspace.name) return answer(workspace.name, workspace);
+
+    // A start that was not given is NaN here, and no pull.
+    const dx = x - sx;
+    const dy = y - sy;
+    if (!(Math.hypot(dx, dy) >= SNAP_FLICK)) return { found: false };
+    const beside = others.filter((w) => contains(workspace, w.x + w.width / 2, w.y + w.height / 2));
+    const next = neighbour(home.window, beside, dx, dy);
+    return next ? answer(workspace.name, next) : { found: false };
   }
 
   /**
