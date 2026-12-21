@@ -39,6 +39,7 @@ ALT_DRAG := true
 ; Anything under 255 makes Windows compose the window separately, which costs
 ; frames in browsers and other heavy applications.
 DRAG_ALPHA := 255         ; opacity of a window while it is dragged, 255 = solid
+DRAG_SCALE := 0.85         ; size of a tiled window while it is dragged
 GLIDE_MS := 110           ; how long a released window takes to reach its slot
 ProcessSetPriority("AboveNormal")
 
@@ -691,7 +692,7 @@ DragMove(state) {
 ;
 ; Returns false if the pointer never moved, so it was only a click.
 MagnetDrag(id, hwnd, startX, startY) {
-    global DRAG_THRESHOLD, DRAG_ALPHA
+    global DRAG_THRESHOLD, DRAG_ALPHA, DRAG_SCALE
     loop {
         if (!GetKeyState("LButton", "P"))
             return false
@@ -701,9 +702,11 @@ MagnetDrag(id, hwnd, startX, startY) {
         Sleep(10)
     }
 
-    ; The window keeps the size of its tile and stays grabbed at the same spot.
-    WinGetPos(&wx, &wy, &width, &height, "ahk_id " . hwnd)
-    offsetX := startX - wx, offsetY := startY - wy
+    ; Picked up as in Hyprland: a little smaller than its tile, centred on the
+    ; pointer. 1.0 keeps the size.
+    WinGetPos(&wx, &wy, &fullWidth, &fullHeight, "ahk_id " . hwnd)
+    width := Round(fullWidth * DRAG_SCALE), height := Round(fullHeight * DRAG_SCALE)
+    offsetX := width // 2, offsetY := height // 2
     Query("/lift?id=" . id)
     if (DRAG_ALPHA < 255)
         try WinSetTransparent(DRAG_ALPHA, "ahk_id " . hwnd)
@@ -732,7 +735,7 @@ MagnetDrag(id, hwnd, startX, startY) {
     ; instead of teleporting.
     MouseGetPos(&endX, &endY)
     if (cancelled) {
-        Glide(hwnd, wx, wy, width, height)
+        Glide(hwnd, wx, wy, fullWidth, fullHeight)
     } else {
         slot := Query("/slot?id=" . id . "&x=" . endX . "&y=" . endY)
         if (Field(slot, "found") = "true")
@@ -842,6 +845,43 @@ FocusUnderPointer() {
         SendCommand("focus --container-id " . Field(state.json, "id"))
 }
 
+; As in Hyprland, the pointer goes with the keyboard: after Alt+arrows it is on
+; the focused window, so the next one opens there.
+~$!Left::
+~$!Right::
+~$!Up::
+~$!Down::
+~$!+Left::
+~$!+Right::
+~$!+Up::
+~$!+Down:: WarpToFocused()
+
+WarpToFocused() {
+    Sleep(120)
+    try {
+        WinGetPos(&x, &y, &width, &height, "A")
+        class := WinGetClass("A")
+        if (class != "Progman" && class != "WorkerW")
+            MouseMove(x + width // 2, y + height // 2, 0)
+    }
+}
+
+; SUPER+J, togglesplit. SUPER+wheel, next and previous workspace.
+$!j:: Query("/togglesplit")
+!WheelDown:: SendCommand("focus --next-active-workspace")
+!WheelUp:: SendCommand("focus --prev-active-workspace")
+
+; SUPER+SHIFT+Q: ends the process, unsaved work included. The shell is only
+; closed, never killed.
+$!+q:: {
+    try {
+        if (WinGetProcessName("A") = "explorer.exe")
+            WinClose("A")
+        else
+            ProcessClose(WinGetPID("A"))
+    }
+}
+
 ; For what is opened some other way, the daemon is told where the pointer rests.
 SetTimer(ReportPointer, 100)
 
@@ -898,6 +938,28 @@ MoveFloating(hwnd, startX, startY) {
 
 #RButton:: DragResize(StateUnderCursor())
 
+; Hyprland's smart_resizing: the side nearest the pointer is the one that moves,
+; unless it is against the edge of the screen, where only the other one can.
+GrabbedSides(hwnd, x, y, &signX, &signY) {
+    try WinGetPos(&wx, &wy, &width, &height, "ahk_id " . hwnd)
+    catch
+        return
+    signX := x < wx + width / 2 ? -1 : 1
+    signY := y < wy + height / 2 ? -1 : 1
+    loop MonitorGetCount() {
+        MonitorGetWorkArea(A_Index, &left, &top, &right, &bottom)
+        if (x < left || x >= right || y < top || y >= bottom)
+            continue
+        atLeft := wx - left < 40, atRight := right - (wx + width) < 40
+        atTop := wy - top < 80, atBottom := bottom - (wy + height) < 40
+        if (atLeft != atRight)
+            signX := atLeft ? 1 : -1
+        if (atTop != atBottom)
+            signY := atTop ? 1 : -1
+        return
+    }
+}
+
 DragResize(state) {
     global RESIZE_STEP, PX_PER_STEP
     Debug("resize at " . state.x . "," . state.y . "  response=" . (state.json = "" ? "<EMPTY: bridge not answering>" : state.json))
@@ -916,11 +978,13 @@ DragResize(state) {
     ; Tiled: the drag becomes percentage steps. What has already been applied is
     ; tracked so the resize follows the mouse instead of running away with every
     ; movement event.
+    signX := 1, signY := 1
+    GrabbedSides(state.hwnd, startX, startY, &signX, &signY)
     appliedX := 0, appliedY := 0
     while GetKeyState("RButton", "P") {
         MouseGetPos(&mx, &my)
-        wantX := Round((mx - startX) / PX_PER_STEP)
-        wantY := Round((my - startY) / PX_PER_STEP)
+        wantX := signX * Round((mx - startX) / PX_PER_STEP)
+        wantY := signY * Round((my - startY) / PX_PER_STEP)
 
         while (appliedX != wantX) {
             step := (wantX > appliedX) ? 1 : -1

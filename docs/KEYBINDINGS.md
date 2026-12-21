@@ -41,11 +41,13 @@ To swap the modifier wholesale, search and replace `alt+` with `win+` in
 | `Alt+Shift+P` | pause / resume GlazeWM | — |
 | `Alt+←↑↓→` | move focus | `movefocus` |
 | `Alt+Shift+←↑↓→` | move the window in the layout | `movewindow` |
-| `Alt+J` | flip the split axis | `togglesplit` |
+| `Alt+J` | turn the split of the focused window and its neighbour (`glaze-mouse.ahk`) | `togglesplit` |
+| `Alt+wheel` | next / previous workspace (`glaze-mouse.ahk`) | `workspace e+1` / `e-1` |
+| `Alt+Shift+Q` | kill the process, unsaved work included (`glaze-mouse.ahk`) | `killactive` by PID |
 | `Alt+R` | resize mode: `hjkl` or arrows, `Esc` to leave | a `submap` |
 
-`Alt+J` is a manual override. The [autotiling daemon](TILING.md) normally
-decides the split axis for you.
+The [autotiling daemon](TILING.md) decides the split axis when a window opens;
+`Alt+J` turns it afterwards. The pointer follows `Alt+arrows`, as in Hyprland.
 
 `Alt+Shift+C` is the other manual override: it rescues a floating window that
 opened half off the screen or ended up behind something. The daemon does this by

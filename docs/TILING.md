@@ -1,6 +1,7 @@
 # Tiling
 
-A new window splits the one **under the mouse**, as in Hyprland. `Alt+Enter`,
+A new window splits the one **under the mouse** and takes the half the pointer
+is in, as in Hyprland ([what matches and what does not](HYPRLAND.md)). `Alt+Enter`,
 `Alt+S` and `Alt+E` focus it before launching; anything opened another way is
 moved there once it appears. To add your own launch key, give it a
 `~$!key:: FocusUnderPointer()` line in `glaze-mouse.ahk`.

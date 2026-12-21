@@ -417,6 +417,7 @@ async function openBridge(client) {
  *   GET /slot?id=&x=&y=          the rectangle a drop at that point would give it
  *   GET /drop?id=&x=&y=          put it back by halving the window at that point
  *   GET /cancel?id=              put it back where it was
+ *   GET /togglesplit             flip the split of the focused window
  *   GET /pointer?x=&y=           where new windows should open
  *   GET /gather                  bring every window on screen before GlazeWM exits
  *   GET /cmd?c=                  run a GlazeWM command verbatim
@@ -464,6 +465,11 @@ function buildServer(client, port) {
       }
       if (url.pathname === '/windows') {
         res.end(JSON.stringify(await client.windowsOf(url.searchParams.get('process'))));
+        return;
+      }
+      if (url.pathname === '/togglesplit') {
+        enqueue(() => client.toggleSplit());
+        res.end('{"ok":true}');
         return;
       }
       if (url.pathname === '/pointer') {
@@ -687,12 +693,20 @@ class GlazeClient {
     const homes = new Map();
     const shares = new Map();
     for (const workspace of workspaces) {
-      const visit = (node) => {
+      // `above` is the nearest place where the node had company: a split that
+      // holds a single child is not one, it goes when the child does.
+      const visit = (node, above) => {
         if (node.type === 'window') homes.set(String(node.handle), workspace.name);
         const sizes = new Map(tiles(node).map((child) => [child.id, child.tilingSize]));
         for (const child of node.children ?? []) {
-          if (child.type === 'window') shares.set(child.id, { parent: node.id, sizes });
-          visit(child);
+          const slot = tiles(node).length > 1 ? { parent: node.id, sizes, id: child.id } : above;
+          if (child.type === 'window') {
+            const { x, y, width, height } = child;
+            const rect = { x, y, width, height };
+            const shown = child.state?.type === 'tiling' && workspace.isDisplayed;
+            shares.set(child.id, { parent: node.id, sizes, rect: shown ? rect : null, slot });
+          }
+          visit(child, slot);
         }
       };
       visit(workspace);
@@ -1255,7 +1269,7 @@ class GlazeClient {
 
     // Its space goes back to the neighbour it shared a split with, as in
     // dwindle, not a bit to everyone in the row.
-    if (row.length < 3) return;
+    if (row.length < 3 || Math.abs(row[index].tilingSize - 0.5) < 0.03) return;
     const wanted = new Map(row.map((node) => [node.id, node.tilingSize]));
     wanted.set(heir.id, heir.tilingSize + row[index].tilingSize);
     wanted.delete(leaving.id);
@@ -1524,35 +1538,111 @@ class GlazeClient {
    * takes half of its neighbour.
    */
   /**
-   * A window opened by other means than the launch keys is born beside the
-   * focused one. It is moved to the one under the mouse, as Hyprland would.
-   * False when there is nothing to do.
+   * Hyprland splits the window under the mouse, and the new one takes the half
+   * the pointer is in. Both are judged on the layout from before the window
+   * opened. False when GlazeWM's own placement is already that.
    */
   async followPointer() {
     if (this.#restoring || this.#shares.size === 0 || !this.pointer) return false;
     const { x, y } = this.pointer;
+    const workspaces = await this.tree();
     const windows = (await this.send('query windows'))?.windows ?? [];
     const fresh = windows.filter((w) => w.state?.type === 'tiling' && !this.#shares.has(w.id));
     if (fresh.length !== 1) return false;
     const [window] = fresh;
-    const target = windows.find(
-      (w) =>
-        w.id !== window.id &&
-        w.displayState === 'shown' &&
-        w.state?.type === 'tiling' &&
-        contains(w, x, y),
-    );
-    if (!target) return false;
-    const at = family(await this.tree(), window.id);
+    const at = family(workspaces, window.id);
     if (!at) return false;
-    // Already beside the window under the pointer: nothing to move.
+    const target = windows.find((w) => {
+      const rect = this.#shares.get(w.id)?.rect;
+      return (
+        rect &&
+        w.state?.type === 'tiling' &&
+        family(workspaces, w.id)?.workspace.id === at.workspace.id &&
+        contains(rect, x, y)
+      );
+    });
+    if (!target) return false;
+
     const row = tiles(at.parent);
-    const host = row[row.findIndex((node) => node.id === window.id) - 1];
-    if (host?.id === target.id) return false;
-    log(`pointer: new window ${window.id} goes to the one under the mouse`);
-    await this.lift(window.id);
-    await this.drop(window.id, x, y);
+    const index = row.findIndex((node) => node.id === window.id);
+    if (row[index - 1]?.id !== target.id) {
+      log(`pointer: new window ${window.id} goes to the one under the mouse`);
+      await this.lift(window.id);
+      await this.drop(window.id, x, y);
+      return true;
+    }
+
+    // Born after the target. It only has to move if the pointer is before it.
+    const was = this.#shares.get(target.id);
+    const { rect } = was;
+    const horizontal = at.parent.tilingDirection === 'horizontal';
+    const before = horizontal ? x < rect.x + rect.width / 2 : y < rect.y + rect.height / 2;
+    if (!before) return false;
+    await this.send(`command --id ${window.id} move --direction ${horizontal ? 'left' : 'up'}`);
+    if (row.length > 2 && was.parent === at.parent.id) {
+      await this.halve(target.id, window.id, was);
+    }
     return true;
+  }
+
+  /**
+   * When a window closes, Hyprland gives its space to its sibling in the split,
+   * where GlazeWM spreads it over the whole row. In a row, the sibling is the
+   * neighbour of the same size; a window as big as all the others together was
+   * split against all of them, and GlazeWM already gets that right.
+   */
+  async inheritClosed() {
+    if (this.#restoring || this.#shares.size === 0) return;
+    const workspaces = await this.tree();
+    for (const [id, was] of this.#shares) {
+      const { slot } = was;
+      if (!slot || family(workspaces, id)) continue;
+      const parent =
+        workspaces.find((w) => w.id === slot.parent) ?? family(workspaces, slot.parent)?.node;
+      if (!parent) continue;
+      const row = tiles(parent);
+      const closed = slot.sizes.get(slot.id);
+      if (row.length < 2 || closed === undefined || Math.abs(closed - 0.5) < 0.03) continue;
+      if (!row.every((node) => slot.sizes.has(node.id))) continue;
+
+      const order = [...slot.sizes.keys()];
+      const index = order.indexOf(slot.id);
+      const beside = [order[index - 1], order[index + 1]].filter(Boolean);
+      const heir =
+        beside.find((other) => Math.abs(slot.sizes.get(other) - closed) < 0.03) ?? beside[0];
+      if (!row.some((node) => node.id === heir)) continue;
+      const wanted = new Map(slot.sizes);
+      wanted.delete(slot.id);
+      wanted.set(heir, wanted.get(heir) + closed);
+      await this.share(parent.id, wanted);
+    }
+  }
+
+  /** `togglesplit`: the focused window and its sibling change axis. */
+  async toggleSplit() {
+    const focused = (await this.send('query focused'))?.focused;
+    const at = focused && family(await this.tree(), focused.id);
+    if (!at || focused.state?.type !== 'tiling') return;
+    let { node, parent } = at;
+    while (tiles(parent).length === 1 && parent.type === 'split') {
+      ({ node, parent } = family([at.workspace], parent.id));
+    }
+    const row = tiles(parent);
+    if (row.length < 2) return;
+    const axis = parent.tilingDirection === 'horizontal' ? 'vertical' : 'horizontal';
+    if (parent.type === 'workspace' && row.length === 2) {
+      await this.send(`command --id ${parent.id} set-tiling-direction ${axis}`);
+      return;
+    }
+    const index = row.findIndex((other) => other.id === node.id);
+    // Beside a whole split there is no window to name as the other half.
+    const host = row[index === 0 ? 1 : index - 1];
+    if (host.type !== 'window') return;
+    await this.lift(focused.id);
+    this.#lifted.delete(focused.id);
+    const was = await this.insert(focused.id, host.id, index === 0, axis);
+    if (was) await this.halve(host.id, focused.id, was);
+    await this.send(`command focus --container-id ${focused.id}`);
   }
 
   async halveNewWindows() {
@@ -1607,6 +1697,7 @@ async function handleBurst() {
   if (client.focusById === null) await client.probeFocusById();
 
   // Splits are never turned after the fact, like `preserve_split` in Hyprland.
+  if (types.has('window_unmanaged') && !types.has('window_managed')) await client.inheritClosed();
   if (types.has('window_managed') && !(await client.followPointer())) await client.halveNewWindows();
   await client.apply([...types].join('+'));
   await watchWorkspaceChange();

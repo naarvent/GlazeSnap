@@ -277,10 +277,7 @@ keybindings:
   - commands: ['shell-exec wt']
     bindings: ['alt+s', 'alt+enter']
 
-  # Flip the split axis for the next window. Hyprland: togglesplit.
-  # The autotiling daemon does this automatically; this is the manual override.
-  - commands: ['toggle-tiling-direction']
-    bindings: ['alt+j']
+  # Alt+J (Hyprland's togglesplit) is in glaze-mouse.ahk.
 
   # Enter resize mode, defined above under binding_modes.
   - commands: ['wm-enable-binding-mode --name resize']
