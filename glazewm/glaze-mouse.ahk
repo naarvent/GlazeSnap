@@ -829,6 +829,35 @@ CaptionGrab() {
 ResolveBridge()
 SetTimer(FindBridge, 3000)
 
+; Launch keys give focus to the window under the mouse first, so the new one is
+; born beside it instead of being moved there afterwards. `~` leaves the key for
+; GlazeWM, which does the launching.
+~$!Enter::
+~$!s::
+~$!e:: FocusUnderPointer()
+
+FocusUnderPointer() {
+    state := StateUnderCursor()
+    if (Field(state.json, "found") = "true" && Field(state.json, "tiling") = "true")
+        SendCommand("focus --container-id " . Field(state.json, "id"))
+}
+
+; For what is opened some other way, the daemon is told where the pointer rests.
+SetTimer(ReportPointer, 100)
+
+ReportPointer() {
+    global BRIDGE
+    static lastX := "", lastY := "", sent := ""
+    if (BRIDGE = "" || GetKeyState("LButton", "P"))
+        return
+    MouseGetPos(&x, &y)
+    if (x = lastX && y = lastY && sent != x . "," . y) {
+        HttpGet(BRIDGE . "/pointer?x=" . x . "&y=" . y)
+        sent := x . "," . y
+    }
+    lastX := x, lastY := y
+}
+
 FindBridge() {
     global BRIDGE
     if (BRIDGE = "")

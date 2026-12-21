@@ -417,6 +417,7 @@ async function openBridge(client) {
  *   GET /slot?id=&x=&y=          the rectangle a drop at that point would give it
  *   GET /drop?id=&x=&y=          put it back by halving the window at that point
  *   GET /cancel?id=              put it back where it was
+ *   GET /pointer?x=&y=           where new windows should open
  *   GET /gather                  bring every window on screen before GlazeWM exits
  *   GET /cmd?c=                  run a GlazeWM command verbatim
  *
@@ -463,6 +464,11 @@ function buildServer(client, port) {
       }
       if (url.pathname === '/windows') {
         res.end(JSON.stringify(await client.windowsOf(url.searchParams.get('process'))));
+        return;
+      }
+      if (url.pathname === '/pointer') {
+        client.pointer = { x: Number(url.searchParams.get('x')), y: Number(url.searchParams.get('y')) };
+        res.end('{"ok":true}');
         return;
       }
       if (url.pathname === '/gather') {
@@ -549,6 +555,7 @@ class GlazeClient {
   #homes = new Map(); // window handle -> workspace name, to survive a WM restart
   #shares = new Map(); // window id -> its container and the sizes inside it
   scratch = null; // Win32 handle of the scratch window, kept across WM restarts
+  pointer = null; // where the mouse last rested, sent by glaze-mouse.ahk
   #lifted = new Map(); // window id -> where it was, to put it back on cancel
   #restoring = false;
 
@@ -1233,12 +1240,15 @@ class GlazeClient {
     if (row.length < 2) return;
     const index = row.findIndex((node) => node.id === leaving.id);
     const heir = row[index === 0 ? 1 : index - 1];
-    if (heir.type === 'window') {
+    const host = windowIn(heir);
+    if (host) {
       this.#lifted.set(id, {
-        host: heir.id,
+        host: host.id,
+        nested: heir.type === 'split',
         before: index === 0,
         axis: parent.tilingDirection,
-        was: { parent: parent.id, sizes: new Map(row.map((n) => [n.id, n.tilingSize])) },
+        parent: parent.id,
+        sizes: new Map(row.map((n, i) => [i === index ? id : n.id, n.tilingSize])),
         share: row[index].tilingSize,
       });
     }
@@ -1252,14 +1262,55 @@ class GlazeClient {
     await this.share(parent.id, wanted);
   }
 
-  /** Puts a lifted window back beside the neighbour that took its space. */
+  /**
+   * Puts a lifted window back where it was, and checks that it got there: the
+   * workspace can have been turned in the meantime, and a neighbour that is a
+   * whole split cannot be named as a place, only moved away from.
+   */
   async cancel(id) {
     const from = this.#lifted.get(id);
     this.#lifted.delete(id);
     if (!from || !family(await this.tree(), from.host)) {
       return this.send(`command --id ${id} set-tiling`);
     }
-    await this.insert(id, from.host, from.before, from.axis);
+    const horizontal = from.axis === 'horizontal';
+    const back = horizontal ? 'left' : 'up';
+    const forward = horizontal ? 'right' : 'down';
+
+    if (from.nested) {
+      // It lands inside the split, then steps out of it on the side it was.
+      await this.send(`command focus --container-id ${from.host}`);
+      await this.send(`command --id ${id} set-tiling`);
+      await this.send(`command --id ${id} move --direction ${from.before ? back : forward}`);
+    } else {
+      await this.insert(id, from.host, from.before, from.axis);
+    }
+
+    let now = family(await this.tree(), id);
+    if (now?.parent.type === 'workspace' && now.parent.tilingDirection !== from.axis) {
+      await this.send(`command --id ${now.parent.id} set-tiling-direction ${from.axis}`);
+      now = family(await this.tree(), id);
+    }
+    if (now?.parent.tilingDirection === from.axis) {
+      const row = tiles(now.parent);
+      const at = row.findIndex((node) => node.id === id);
+      if (row.length === 2 && at !== (from.before ? 0 : 1)) {
+        await this.send(`command --id ${id} move --direction ${from.before ? back : forward}`);
+      }
+      // The sizes it had, not the even split a newcomer gets.
+      if (row.length === 2) {
+        const other = row.find((node) => node.id !== id);
+        await this.share(
+          now.parent.id,
+          new Map([
+            [id, from.share],
+            [other.id, 1 - from.share],
+          ]),
+        );
+      } else if (now.parent.id === from.parent) {
+        await this.share(now.parent.id, from.sizes);
+      }
+    }
     await this.send(`command focus --container-id ${id}`);
   }
 
@@ -1472,6 +1523,38 @@ class GlazeClient {
    * A window that opened as one more in a row, instead of inside a new split,
    * takes half of its neighbour.
    */
+  /**
+   * A window opened by other means than the launch keys is born beside the
+   * focused one. It is moved to the one under the mouse, as Hyprland would.
+   * False when there is nothing to do.
+   */
+  async followPointer() {
+    if (this.#restoring || this.#shares.size === 0 || !this.pointer) return false;
+    const { x, y } = this.pointer;
+    const windows = (await this.send('query windows'))?.windows ?? [];
+    const fresh = windows.filter((w) => w.state?.type === 'tiling' && !this.#shares.has(w.id));
+    if (fresh.length !== 1) return false;
+    const [window] = fresh;
+    const target = windows.find(
+      (w) =>
+        w.id !== window.id &&
+        w.displayState === 'shown' &&
+        w.state?.type === 'tiling' &&
+        contains(w, x, y),
+    );
+    if (!target) return false;
+    const at = family(await this.tree(), window.id);
+    if (!at) return false;
+    // Already beside the window under the pointer: nothing to move.
+    const row = tiles(at.parent);
+    const host = row[row.findIndex((node) => node.id === window.id) - 1];
+    if (host?.id === target.id) return false;
+    log(`pointer: new window ${window.id} goes to the one under the mouse`);
+    await this.lift(window.id);
+    await this.drop(window.id, x, y);
+    return true;
+  }
+
   async halveNewWindows() {
     if (this.#restoring || this.#shares.size === 0) return;
     const workspaces = await this.tree();
@@ -1524,7 +1607,7 @@ async function handleBurst() {
   if (client.focusById === null) await client.probeFocusById();
 
   // Splits are never turned after the fact, like `preserve_split` in Hyprland.
-  if (types.has('window_managed')) await client.halveNewWindows();
+  if (types.has('window_managed') && !(await client.followPointer())) await client.halveNewWindows();
   await client.apply([...types].join('+'));
   await watchWorkspaceChange();
   await client.rememberHomes();
