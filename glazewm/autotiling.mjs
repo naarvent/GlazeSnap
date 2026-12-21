@@ -1163,14 +1163,22 @@ class GlazeClient {
 
     // Its space goes back to the neighbour it shared a split with, as in
     // dwindle, not a bit to everyone in the row.
-    const row = at ? tiles(at.parent) : [];
+    if (!at) return;
+    // The daemon's own splits can leave a window alone inside one; what
+    // matters is the first ancestor that has company.
+    let { node: leaving, parent } = at;
+    while (tiles(parent).length === 1 && parent.type === 'split') {
+      const up = family([at.workspace], parent.id);
+      ({ node: leaving, parent } = up);
+    }
+    const row = tiles(parent);
     if (row.length < 3) return;
-    const index = row.findIndex((node) => node.id === id);
+    const index = row.findIndex((node) => node.id === leaving.id);
     const heir = row[index === 0 ? 1 : index - 1];
     const wanted = new Map(row.map((node) => [node.id, node.tilingSize]));
     wanted.set(heir.id, heir.tilingSize + row[index].tilingSize);
-    wanted.delete(id);
-    await this.share(at.parent.id, wanted);
+    wanted.delete(leaving.id);
+    await this.share(parent.id, wanted);
   }
 
   /**
