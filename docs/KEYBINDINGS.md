@@ -30,7 +30,13 @@ To swap the modifier wholesale, search and replace `alt+` with `win+` in
 |---|---|---|
 | `Alt+Q` | close | `killactive` |
 | `Alt+F` | float / unfloat | `togglefloating` |
-| `Alt+Shift+F` | float and centre on the workspace | `centerwindow` |
+| `Alt+Shift+C` | float and centre on the workspace | `centerwindow` |
+| `Alt+Shift+F` | fullscreen | `fullscreen, 0` |
+| `Alt+Ctrl+F` | maximize, bar stays | `fullscreen, 1` |
+| `Alt+M` | minimize | — |
+| `Alt+A` | previous workspace | `workspace, previous` |
+| `Alt+Ctrl+Shift+arrows` | workspace to another monitor | `movecurrentworkspacetomonitor` |
+| `Alt+Shift+P` | pause / resume GlazeWM | — |
 | `Alt+←↑↓→` | move focus | `movefocus` |
 | `Alt+Shift+←↑↓→` | move the window in the layout | `movewindow` |
 | `Alt+J` | flip the split axis | `togglesplit` |
@@ -39,7 +45,7 @@ To swap the modifier wholesale, search and replace `alt+` with `win+` in
 `Alt+J` is a manual override. The [autotiling daemon](TILING.md) normally
 decides the split axis for you.
 
-`Alt+Shift+F` is the other manual override: it rescues a floating window that
+`Alt+Shift+C` is the other manual override: it rescues a floating window that
 opened half off the screen or ended up behind something. The daemon does this by
 itself to the popups it recognises — see [Popups](POPUPS.md).
 

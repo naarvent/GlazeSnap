@@ -11,7 +11,7 @@
 | Node.js 22+ | the daemon uses the global `WebSocket`, so it has no dependencies at all | only for the git-clone path below; the `.msi` ships a standalone daemon exe and needs no Node.js |
 | AutoHotkey **v2** | the mouse gestures. v1 will not run this script, the syntax is different | for the mouse |
 | .NET SDK 10 | builds the native helper | for the taskbar fix, git-clone path only; the `.msi` ships a prebuilt helper, so no SDK/`dotnet publish` needed |
-| [AltSnap](https://github.com/RamonUnch/AltSnap) | `Alt`+drag on floating windows | optional |
+| [AltSnap](https://github.com/RamonUnch/AltSnap) | middle-click menu and scroll actions with `Alt` | optional |
 
 ```powershell
 winget install glzr-io.glazewm
@@ -24,10 +24,8 @@ winget install AltSnap.AltSnap
 `winget install AltSnap.AltSnap` installs per-user (`--scope user`), no admin
 rights needed. `install.ps1` copies `altsnap/AltSnap.ini` to
 `%APPDATA%\AltSnap\AltSnap.ini` on its own — that's the "Where things end up"
-table below — but it does not install `AltSnap.exe` itself, so without the
-`winget install` above the config sits there with nothing to read it and
-`Alt`+drag falls through to whatever the focused app does with a held `Alt`
-(usually text/icon selection, not a window move).
+table below — but it does not install `AltSnap.exe` itself. `Alt`+drag works
+without it. Restart AltSnap after installing, or it keeps its old settings.
 
 Missing pieces are not fatal. `install.ps1` warns and carries on, and each part
 degrades on its own: no AutoHotkey means no mouse gestures, no .NET means no

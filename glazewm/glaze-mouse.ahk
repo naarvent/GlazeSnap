@@ -16,6 +16,10 @@
 ; Floating windows belong to nobody, so those are moved directly.
 ; AltSnap keeps Alt for anyone who wants its more advanced snapping.
 
+; Screen coordinates everywhere. The AutoHotkey v2 default is relative to the
+; active window, which is not what the bridge or WinMove expect.
+CoordMode("Mouse", "Screen")
+
 ; The bridge is not always on the first port: if something else already holds
 ; it, the daemon moves along and writes where it landed to `bridge-port`. So the
 ; address is resolved rather than assumed — from that file first, then by asking
@@ -25,6 +29,15 @@ BRIDGE_PORT_FILE := A_ScriptDir . "\bridge-port"
 BRIDGE := ""           ; resolved on first use
 
 DRAG_THRESHOLD := 6    ; px to travel before it counts as a drag
+; Dragging a tiled window by its title bar is handled here instead of by
+; Windows, because GlazeWM's own drop can corrupt its layout. Floating windows
+; are left alone.
+TITLEBAR_MAGNET := true
+; Alt+drag does the same as Win+drag. AltSnap used to own it; a tiled window it
+; moved never landed in a slot, so its own left and right drag are off now.
+ALT_DRAG := true
+PREVIEW_COLOR := "CBA6F7" ; where a dragged window will land
+PREVIEW_ALPHA := 70       ; 0-255
 RESIZE_STEP := 4       ; % change per step
 PX_PER_STEP := 28      ; px of mouse travel worth one resize step
 
@@ -643,10 +656,10 @@ PadStep(carry, target) {
 
 ; --------------------------------------------------------------------- move
 
-#LButton:: {
-    global DRAG_THRESHOLD
-    state := StateUnderCursor()
-    Debug("win+LButton at " . state.x . "," . state.y . "  response=" . (state.json = "" ? "<EMPTY: bridge not answering>" : state.json))
+#LButton:: DragMove(StateUnderCursor())
+
+DragMove(state) {
+    Debug("drag at " . state.x . "," . state.y . "  response=" . (state.json = "" ? "<EMPTY: bridge not answering>" : state.json))
     if (Field(state.json, "found") != "true")
         return
 
@@ -659,22 +672,136 @@ PadStep(carry, target) {
         return
     }
 
-    ; Tiled: wait for the release and turn the gesture into a direction. Moving
-    ; inside the tree is discrete, not continuous — re-shuffling the layout on
-    ; every pixel would be nonsense.
-    while GetKeyState("LButton", "P")
-        Sleep(10)
+    MagnetDrag(id, startX, startY)
+}
+
+; ------------------------------------------------------------------- magnet
+
+; Follows a drag of a tiled window: highlights the slot under the pointer and,
+; on release, asks the daemon to take the window there. The window itself does
+; not move meanwhile, so GlazeWM never sees a drag. Escape cancels.
+MagnetDrag(id, startX, startY) {
+    global DRAG_THRESHOLD
+    last := ""
+    moved := false
+    while GetKeyState("LButton", "P") {
+        if (GetKeyState("Escape", "P")) {
+            HidePreview()
+            KeyWait("LButton")
+            return true
+        }
+        MouseGetPos(&mx, &my)
+        if (!moved && Abs(mx - startX) < DRAG_THRESHOLD && Abs(my - startY) < DRAG_THRESHOLD) {
+            Sleep(10)
+            continue
+        }
+        moved := true
+        answer := Query("/drop?id=" . id . "&x=" . mx . "&y=" . my)
+        if (answer != last) {
+            last := answer
+            if (Field(answer, "found") = "true")
+                ShowPreview(Field(answer, "x"), Field(answer, "y"), Field(answer, "width"), Field(answer, "height"))
+            else
+                HidePreview()
+        }
+        Sleep(30)
+    }
+    HidePreview()
+    if (!moved)
+        return false
 
     MouseGetPos(&endX, &endY)
+    if (Field(last, "found") = "true") {
+        Debug("snap -> " . Query("/snap?id=" . id . "&x=" . endX . "&y=" . endY))
+        return true
+    }
+    ; Released over its own tile: the drag is read as a direction.
     dx := endX - startX, dy := endY - startY
-    if (Abs(dx) < DRAG_THRESHOLD && Abs(dy) < DRAG_THRESHOLD)
-        return
-
     direction := Abs(dx) > Abs(dy)
         ? (dx > 0 ? "right" : "left")
         : (dy > 0 ? "down" : "up")
     SendCommand("--id " . id . " move --direction " . direction)
+    return true
 }
+
+; Click-through, never activated, and ignored by name in config.yaml.
+Preview() {
+    static pane := ""
+    global PREVIEW_COLOR, PREVIEW_ALPHA
+    if (!pane) {
+        pane := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x20 +E0x08000000 -DPIScale", "GlazeSnapPreview")
+        pane.BackColor := PREVIEW_COLOR
+        WinSetTransparent(PREVIEW_ALPHA, pane)
+        ; Rounded corners; does nothing before Windows 11.
+        try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", pane.Hwnd, "uint", 33, "int*", 2, "uint", 4)
+    }
+    return pane
+}
+
+ShowPreview(x, y, width, height) {
+    Preview().Show("NA x" . x . " y" . y . " w" . width . " h" . height)
+}
+
+HidePreview() {
+    Preview().Hide()
+}
+
+; The id of the tiled window whose title bar is under the pointer, or "". It runs
+; inside the mouse hook on every click, so it asks the bridge only when the
+; click is on a title bar, and never goes looking for a bridge that is not there.
+TiledCaption() {
+    global TITLEBAR_MAGNET, BRIDGE
+    if (!TITLEBAR_MAGNET || BRIDGE = "")
+        return ""
+    ; A modified click belongs to somebody else.
+    for key in ["Shift", "Ctrl", "Alt", "LWin", "RWin"]
+        if (GetKeyState(key, "P"))
+            return ""
+    MouseGetPos(&mx, &my, &hwnd)
+    if (!hwnd)
+        return ""
+    hit := 0
+    point := (mx & 0xFFFF) | ((my & 0xFFFF) << 16)
+    try hit := SendMessage(0x84, 0, point, , "ahk_id " . hwnd, , , , 100)   ; WM_NCHITTEST
+    if (hit != 2)   ; HTCAPTION
+        return ""
+    state := HttpGet(BRIDGE . "/state?x=" . mx . "&y=" . my . "&hwnd=" . hwnd)
+    if (Field(state, "found") != "true" || Field(state, "tiling") != "true")
+        return ""
+    return Field(state, "id")
+}
+
+captionId := ""
+
+CaptionGrab() {
+    global captionId
+    captionId := TiledCaption()
+    return captionId != ""
+}
+
+; The daemon may still be starting when this script does, and the checks made on
+; a click do not go looking for it.
+ResolveBridge()
+SetTimer(FindBridge, 3000)
+
+FindBridge() {
+    global BRIDGE
+    if (BRIDGE = "")
+        ResolveBridge()
+}
+
+#HotIf CaptionGrab()
+$LButton:: {
+    global captionId
+    MouseGetPos(&startX, &startY, &hwnd)
+    try WinActivate("ahk_id " . hwnd)
+    if (MagnetDrag(captionId, startX, startY))
+        return
+    ; It was a click after all, so hand it back. Two in a row still register as
+    ; a double click and maximize, as usual.
+    Click()
+}
+#HotIf
 
 ; The handle comes from the hit test rather than being looked up again: the
 ; window under the cursor when the button went down is the one being dragged,
@@ -695,10 +822,11 @@ MoveFloating(hwnd, startX, startY) {
 
 ; ------------------------------------------------------------------- resize
 
-#RButton:: {
+#RButton:: DragResize(StateUnderCursor())
+
+DragResize(state) {
     global RESIZE_STEP, PX_PER_STEP
-    state := StateUnderCursor()
-    Debug("win+RButton at " . state.x . "," . state.y . "  response=" . (state.json = "" ? "<EMPTY: bridge not answering>" : state.json))
+    Debug("resize at " . state.x . "," . state.y . "  response=" . (state.json = "" ? "<EMPTY: bridge not answering>" : state.json))
     if (Field(state.json, "found") != "true")
         return
 
@@ -746,4 +874,98 @@ ResizeFloating(hwnd, startX, startY) {
         try WinMove(wx, wy, newWidth, newHeight, "ahk_id " . hwnd)
         Sleep(8)
     }
+}
+
+; ----------------------------------------------------------------- alt+drag
+
+; What is under an Alt+click, or nothing to leave the click to the application:
+; unmanaged windows, remote desktops (their Alt belongs to the far side) and a
+; daemon that is not there.
+altState := ""
+
+AltGrab() {
+    global ALT_DRAG, BRIDGE, altState
+    if (!ALT_DRAG || BRIDGE = "")
+        return false
+    MouseGetPos(&mx, &my, &hwnd)
+    process := ""
+    try process := WinGetProcessName("ahk_id " . hwnd)
+    if (process = "" || process = "mstsc.exe" || process = "msrdc.exe")
+        return false
+    json := HttpGet(BRIDGE . "/state?x=" . mx . "&y=" . my . "&hwnd=" . hwnd)
+    altState := { json: json, x: mx, y: my, hwnd: hwnd }
+    return Field(json, "found") = "true"
+}
+
+#HotIf AltGrab()
+!LButton:: DragMove(altState)
+!RButton:: DragResize(altState)
+#HotIf
+
+; ----------------------------------------------------------------- recovery
+;
+; When GlazeWM's tree gets corrupted it raises "No common ancestor between
+; containers", then "Parent does not have a tiling direction" on every event,
+; each in a modal dialog that stops it from doing anything else. Reloading the
+; config does not rebuild the tree; a restart does. The daemon keeps running
+; through it and puts the windows back on their workspaces.
+
+AUTO_RECOVER := true
+RECOVER_LIMIT := 3              ; restarts allowed within the window below
+RECOVER_WINDOW_MS := 600000
+recoveries := []
+
+if (AUTO_RECOVER)
+    SetTimer(WatchForCorruption, 1000)
+
+CorruptionDialog() {
+    for hwnd in WinGetList("ahk_class #32770 ahk_exe glazewm.exe") {
+        text := ""
+        try text := WinGetText(hwnd)
+        if (InStr(text, "common ancestor") || InStr(text, "does not have a tiling direction"))
+            return hwnd
+    }
+    return 0
+}
+
+WatchForCorruption() {
+    global RECOVER_LIMIT, RECOVER_WINDOW_MS, recoveries
+    hwnd := CorruptionDialog()
+    if (!hwnd)
+        return
+
+    while (recoveries.Length && A_TickCount - recoveries[1] > RECOVER_WINDOW_MS)
+        recoveries.RemoveAt(1)
+    ; Restarting over and over would be worse than the dialog: leave it for a
+    ; person to read.
+    if (recoveries.Length >= RECOVER_LIMIT)
+        return
+    recoveries.Push(A_TickCount)
+
+    path := ""
+    try path := WinGetProcessPath(hwnd)
+    pid := WinGetPID(hwnd)
+    if (path = "")
+        return
+    Debug("recovery: tree corrupted, restarting GlazeWM (pid " . pid . ")")
+
+    ; Ask it to leave first, which unhides the windows of every workspace. The
+    ; dialogs have to be closed for it to hear that.
+    loop 10 {
+        if (!(dialog := CorruptionDialog()))
+            break
+        try WinClose(dialog)
+        Sleep(100)
+    }
+    SendCommand("wm-exit")
+    if (ProcessWaitClose(pid, 5)) {
+        ProcessClose(pid)
+        ProcessWaitClose(pid, 5)
+    }
+    if (ProcessExist(pid)) {
+        Debug("recovery: could not stop GlazeWM, is this script less elevated than it?")
+        return
+    }
+    try Run('"' . path . '" start')
+    TrayTip("GlazeWM's layout was corrupted and has been restarted.", "GlazeSnap")
 }

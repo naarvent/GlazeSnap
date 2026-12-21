@@ -134,7 +134,7 @@ it wrong often enough: centred on a monitor that has since been unplugged, or on
 coordinates remembered from a different resolution. A dialog whose buttons are
 past the edge cannot be answered, and it is usually modal. Every popup the
 daemon floats is checked against its workspace and slid back inside if it is
-hanging off. `Alt+Shift+F` does the same to the focused window by hand.
+hanging off. `Alt+Shift+C` does the same to the focused window by hand.
 
 **On the wrong workspace.** `/place` used to set coordinates without checking
 where the window lived. Placing a window into workspace 3 while it sat on

@@ -9,7 +9,7 @@ tripping me up after moving over from Hyprland, none of which GlazeWM ships:
 | | |
 |---|---|
 | **BSP layout** | GlazeWM always splits the same way. A small daemon sets the split axis from the shape of the focused window, so the screen partitions like komorebi or bspwm. [How it works](docs/TILING.md) |
-| **Mouse gestures on tiled windows** | `Win`+drag to move, `Win`+right-drag to resize, tiled windows included. AltSnap only ever managed floating ones. [How it works](docs/MOUSE.md) |
+| **Mouse gestures on tiled windows** | `Win` or `Alt`+drag to move, right-drag to resize, tiled windows included, with a preview of where the window will land. [How it works](docs/MOUSE.md) |
 | **Touchpad workspace swipe** | Slide three fingers sideways and the workspace changes, the way GNOME and Hyprland do; add `Alt`+`Shift` and the focused window comes along. Needs a Precision Touchpad, and Windows' own three-finger swipe turned off (one command, and `-Restore` gives it back). [How it works](docs/MOUSE.md#touchpad-swipe) |
 | **The taskbar over fullscreen games** | Switch workspace, come back, push the mouse down, and an auto-hidden taskbar slides up over your game. Fixed, after finding out that the obvious API for it does nothing. [The whole story](docs/FULLSCREEN-GAMES.md) |
 | **Follow the window you just moved** | `Alt+Shift+<n>` sends a window to a workspace *and takes you along*, the way komorebi does. |
@@ -22,7 +22,7 @@ crossing a window on the way to another does not focus it in passing.
 ## Nothing here is patched
 
 No fork of GlazeWM, no patched binary, no injected DLL. GlazeWM is the stock
-build from winget and AltSnap runs its own untouched config. Everything above is
+build from winget, and AltSnap is configured, not modified. Everything above is
 a layer on top, driven through GlazeWM's documented IPC — a WebSocket on
 `127.0.0.1:6123` that accepts unelevated connections even though the WM itself
 runs elevated.
@@ -35,13 +35,13 @@ That is what makes each piece possible without touching the source:
   next window arrives and the screen partitions binarily. Same trick as sway's
   `autotiling` script.
 - **Dragging a tiled window.** AltSnap moves windows with `SetWindowPos`, which
-  a tiling WM simply undoes. But a tiled window's position does not live on the
+  a tiling WM does not expect. But a tiled window's position does not live on the
   screen, it lives **in the tree** — so the drag is translated into
   `move --direction` and `resize ±%` commands instead of pixels.
-- **Coexisting with AltSnap** is a division of labour rather than a truce.
-  Floating windows have no owner, so `SetWindowPos` works and AltSnap keeps
-  them on `Alt`. Tiled windows go through the tree, on `Win`. The mouse script
-  asks what is under the cursor and picks a lane.
+- **Coexisting with AltSnap.** Dragging is the mouse script's alone, on `Win`
+  and `Alt`: it asks what is under the cursor and either moves a floating window
+  directly or takes a tiled one through the tree. AltSnap keeps its menu and
+  scroll actions.
 - **Keeping dialogs out of the layout.** GlazeWM's window rules match a name;
   what makes a window a dialog is its style bits and the fact that another
   window owns it, which the IPC does not carry. A tiny C# helper reads them
@@ -72,7 +72,7 @@ itself.
 winget install glzr-io.glazewm
 winget install AutoHotkey.AutoHotkey        # v2, not v1
 winget install Microsoft.DotNet.Runtime.10  # optional, for the taskbar fix
-winget install AltSnap.AltSnap              # optional, for Alt+drag on floating windows
+winget install AltSnap.AltSnap              # optional, Alt+middle-click menu and scroll actions
 ```
 
 Then run the downloaded `.msi`, and start GlazeWM.
@@ -86,7 +86,7 @@ winget install glzr-io.glazewm
 winget install OpenJS.NodeJS            # Node 22 or newer
 winget install AutoHotkey.AutoHotkey    # v2, not v1
 winget install Microsoft.DotNet.SDK.10  # optional, for the taskbar fix
-winget install AltSnap.AltSnap          # optional, for Alt+drag on floating windows
+winget install AltSnap.AltSnap          # optional, Alt+middle-click menu and scroll actions
 
 git clone https://github.com/naarvent/glazesnap.git $env:USERPROFILE\glazesnap
 cd $env:USERPROFILE\glazesnap
@@ -152,7 +152,12 @@ The short version:
 | | |
 |---|---|
 | `Alt+Q` `Alt+F` | close, float |
-| `Alt+Shift+F` | centre a floating window that landed badly |
+| `Alt+Shift+C` | centre a floating window that landed badly |
+| `Alt+Shift+F` / `Alt+Ctrl+F` | fullscreen / maximize |
+| `Alt+M` | minimize |
+| `Alt+A` | back to the previous workspace |
+| `Alt+Ctrl+Shift+arrows` | send the workspace to another monitor |
+| `Alt+Shift+P` | pause GlazeWM (games), same keys to resume |
 | `Alt+E` `Alt+S` | file manager, terminal |
 | `Alt+←↑↓→` | move focus |
 | `Alt+Shift+←↑↓→` | move the window |
@@ -186,10 +191,10 @@ glazewm/
   config.yaml       GlazeWM configuration
   autotiling.mjs    the daemon: BSP, HTTP bridge, taskbar fix
   autotiling.vbs    launches it without a console window
-  glaze-mouse.ahk   Win+drag gestures
+  glaze-mouse.ahk   drag gestures, hover focus, crash recovery
   wm-helpers/       C# helper for the parts that need the Win32 window API
 altsnap/
-  AltSnap.ini       Alt+drag. An ordinary AltSnap config, unmodified, here so
+  AltSnap.ini       Alt+drag turned off (glaze-mouse.ahk does it), here so
                     the split of labour is reproducible
 install.ps1         install and build
 sync.ps1            pull your live config back into the repo

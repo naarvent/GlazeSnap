@@ -58,7 +58,7 @@ gaps:
 
   # Same value as the side outer_gap, so the space between two windows and the
   # space between a window and the screen edge look identical.
-  inner_gap: '6px'
+  inner_gap: '10px'
 
   # Top is 0 because a status bar registered as a Windows app bar already
   # reserves its strip of the work area, and GlazeWM tiles inside what is left.
@@ -66,16 +66,16 @@ gaps:
   # here instead.
   outer_gap:
     top: '0px'
-    right: '6px'
-    bottom: '6px'
-    left: '6px'
+    right: '10px'
+    bottom: '10px'
+    left: '10px'
 
 window_effects:
   focused_window:
     # Colored border around the focused window. Windows 11 only.
     border:
       enabled: true
-      color: '#8dbcff'
+      color: '#cba6f7'
 
     # Removing the title bar breaks rendering in some applications.
     hide_title_bar:
@@ -83,8 +83,8 @@ window_effects:
 
     # Windows 11 only. 'square', 'rounded' or 'small_rounded'.
     corner_style:
-      enabled: false
-      style: 'square'
+      enabled: true
+      style: 'rounded'
 
     # '0' is fully transparent, and therefore unfocusable.
     transparency:
@@ -94,12 +94,12 @@ window_effects:
   other_windows:
     border:
       enabled: true
-      color: '#a1a1a1'
+      color: '#313244'
     hide_title_bar:
       enabled: false
     corner_style:
-      enabled: false
-      style: 'square'
+      enabled: true
+      style: 'rounded'
     transparency:
       enabled: false
       opacity: '0%'
@@ -137,6 +137,9 @@ window_rules:
     match:
       # Ignore Zebar windows.
       - window_process: { equals: 'zebar' }
+
+      # The drop preview drawn by glaze-mouse.ahk.
+      - window_title: { equals: 'GlazeSnapPreview' }
 
       # Ignore picture-in-picture windows.
       - window_title: { regex: '[Pp]icture.in.[Pp]icture' }
@@ -179,6 +182,13 @@ window_rules:
       - window_class: { equals: '#32770' }
       - window_class: { equals: 'Credential Dialog Xaml Host' }
       - window_class: { equals: 'MozillaDialogClass' }
+
+  # Small utilities that look wrong stretched over a tile.
+  - commands: ['set-floating --centered=true --shown-on-top=true']
+    match:
+      - window_process: { equals: 'ApplicationFrameHost' }
+        window_title: { regex: '^(Calculator|Calculadora)$' }
+      - window_process: { equals: 'SnippingTool' }
 
 binding_modes:
   # Resize the focused window with the arrow keys or HJKL, no modifier held.
@@ -233,7 +243,35 @@ keybindings:
   # moved by hand, which is how it got lost in the first place. `position
   # --centered` carries neither condition.
   - commands: ['set-floating --shown-on-top=true', 'position --centered']
+    bindings: ['alt+shift+c']
+
+  # Fullscreen, and maximize without covering the bar. Hyprland: fullscreen.
+  - commands: ['toggle-fullscreen']
     bindings: ['alt+shift+f']
+  - commands: ['toggle-fullscreen --maximized']
+    bindings: ['alt+ctrl+f']
+
+  - commands: ['toggle-minimized']
+    bindings: ['alt+m']
+
+  # Back to the workspace you came from. Hyprland: workspace previous.
+  - commands: ['focus --recent-workspace']
+    bindings: ['alt+a']
+
+  # Send the whole workspace to another monitor.
+  - commands: ['move-workspace --direction left']
+    bindings: ['alt+ctrl+shift+left']
+  - commands: ['move-workspace --direction right']
+    bindings: ['alt+ctrl+shift+right']
+  - commands: ['move-workspace --direction up']
+    bindings: ['alt+ctrl+shift+up']
+  - commands: ['move-workspace --direction down']
+    bindings: ['alt+ctrl+shift+down']
+
+  # Stop GlazeWM reacting to anything, for a game or an application that fights
+  # it. The same keys bring it back.
+  - commands: ['wm-toggle-pause']
+    bindings: ['alt+shift+p']
 
   # File manager.
   - commands: ['shell-exec explorer']

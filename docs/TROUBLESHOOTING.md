@@ -26,6 +26,27 @@ Get-Content ~\.glzr\glazewm\bridge-port
 }
 ```
 
+## "No common ancestor between containers"
+
+A GlazeWM bug ([#1186](https://github.com/glzr-io/glazewm/issues/1186), open as
+of 3.10.1): dropping a dragged tiled window can corrupt its layout tree, after
+which every event raises another error dialog. GlazeSnap does not patch
+GlazeWM; it stays out of the way of the bug and recovers from it.
+
+- **Cause in this setup.** AltSnap with `NotifyWinEvent=1` announced each of its
+  drags to GlazeWM, which then tried to drop the window itself. The shipped
+  `AltSnap.ini` sets it to `0` and leaves `Alt`+drag to this repository.
+- **Avoidance.** `Alt`+drag, `Win`+drag and title-bar drags of tiled windows are handled by
+  `glaze-mouse.ahk`: a coloured preview shows the target and the window is moved
+  there with tree commands on release. `Escape` cancels. GlazeWM never sees a
+  drag. `TITLEBAR_MAGNET := false` turns the title-bar half off.
+- **Not covered.** Applications that draw a title bar Windows does not report as
+  one, browser tabs torn off into a new window, and drags by other tools.
+- **Recovery.** If the dialog appears anyway, the script closes it, restarts
+  GlazeWM and the daemon returns each window to its workspace. The split
+  arrangement inside a workspace is rebuilt, not restored. At most three times
+  in ten minutes. `AUTO_RECOVER := false` turns it off.
+
 ## Nothing tiles the way it should
 
 Check the daemon is running. The bridge call above is the quickest test; if it

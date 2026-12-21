@@ -23,7 +23,7 @@ GlazeWM (elevated)
    │      ├─ Win+drag to move and resize
    │      └─ hover focus, with a dwell delay
    │
-   └── AltSnap          Alt+drag on floating windows
+   └── AltSnap          middle-click menu and scroll actions
 ```
 
 ## Why there is an HTTP bridge

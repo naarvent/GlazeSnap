@@ -37,9 +37,14 @@ const EVENTS = ['focus_changed', 'window_managed', 'window_unmanaged', 'workspac
 const MAX_RETRIES = 10; // roughly two minutes of backoff before giving up
 const MAX_PASSES = 6; // deepest tree the rebalancer will walk
 const SETTLE_MS = 300; // let the WM finish moving things before we look
+// A GlazeWM stuck behind an error dialog accepts a request and never answers.
+const REPLY_TIMEOUT_MS = 4000;
 
 // --- placement ---------------------------------------------------------
-const PLACE_GAP = 6; // px around a placed window, matches inner_gap
+const PLACE_GAP = 10; // px around a placed window, matches inner_gap
+
+// --- snap --------------------------------------------------------------
+const SNAP_STEPS = 8; // `move --direction` calls before giving up on a target
 const PLACE_MIN = { width: 160, height: 100 }; // never ask for a slit
 // A caller usually places a window it has just launched, so the window may not
 // exist yet when the request arrives. Wait rather than fail.
@@ -375,6 +380,8 @@ async function openBridge(client) {
  *   GET /windows?process=        windows of a process, with their handles
  *   GET /focused-workspace       name of the workspace you are on
  *   GET /place?...               float one window into a fraction of a workspace
+ *   GET /drop?id=&x=&y=          where a tiled window dragged to that point would land
+ *   GET /snap?id=&x=&y=          take it there
  *   GET /cmd?c=                  run a GlazeWM command verbatim
  *
  * `hwnd` is a hint, and an authoritative one: the caller already knows which
@@ -422,6 +429,14 @@ function buildServer(client, port) {
         res.end(JSON.stringify(await client.windowsOf(url.searchParams.get('process'))));
         return;
       }
+      if (url.pathname === '/drop' || url.pathname === '/snap') {
+        const id = url.searchParams.get('id');
+        const x = Number(url.searchParams.get('x'));
+        const y = Number(url.searchParams.get('y'));
+        const answer = url.pathname === '/drop' ? client.dropAt(id, x, y) : client.snap(id, x, y);
+        res.end(JSON.stringify(await answer));
+        return;
+      }
       if (url.pathname === '/place') {
         // The fractions are handed over as they arrived, strings and all:
         // telling "absent" from "zero" is the caller's protection against
@@ -461,11 +476,14 @@ class GlazeClient {
   #ws = null;
   #pending = []; // FIFO: GlazeWM answers in the order it was asked.
   #onEvent = null;
+  #onClose = null;
   #backoff = 1000;
   #failures = 0;
   #known = new Set(); // window ids already looked at, for popup detection
   #seeded = false; // has #known been filled with what was already open?
   #focusFailures = 0; // consecutive failures of `focus` by id
+  #homes = new Map(); // window handle -> workspace name, to survive a WM restart
+  #restoring = false;
 
   // null while unknown, then whether `focus --container-id <id>` works on this
   // build of GlazeWM — it arrived in 3.9.0. Hover focus is built on it, so it is
@@ -495,6 +513,9 @@ class GlazeClient {
       // that latched this belonged to a socket that is gone.
       this.focusById = null;
       log(`connected to ${IPC_URL}`);
+      // Set before the first await: an event handled in the meantime must not
+      // overwrite what is about to be restored.
+      this.#restoring = true;
       const res = await this.send(`sub --events ${EVENTS.join(' ')}`);
       log(`subscribed to [${EVENTS.join(', ')}] id=${res?.subscriptionId}`);
 
@@ -505,6 +526,7 @@ class GlazeClient {
       // First of everything after the subscription, and guarded by a flag on
       // top of that: an event arriving while this is still in flight would
       // otherwise find an empty set and treat the whole desktop as new.
+      await this.restoreHomes();
       await this.watchNewWindows({ seedOnly: true });
       await this.probeFocusById();
       await this.apply('startup');
@@ -534,7 +556,7 @@ class GlazeClient {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = this.#onClose = () => {
       // In-flight requests would hang forever otherwise.
       for (const resolve of this.#pending.splice(0)) resolve(null);
 
@@ -557,10 +579,70 @@ class GlazeClient {
 
   send(message) {
     if (this.#ws?.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+    const ws = this.#ws;
     return new Promise((resolve) => {
-      this.#pending.push(resolve);
-      this.#ws.send(message);
+      const timer = setTimeout(() => this.#abandon(ws), REPLY_TIMEOUT_MS);
+      this.#pending.push((value) => {
+        clearTimeout(timer);
+        resolve(value);
+      });
+      ws.send(message);
     });
+  }
+
+  /**
+   * Gives up on a connection that stopped answering. Replies are matched by
+   * order, so one that never comes would shift every later one: the socket has
+   * to go. Closing is not waited for, because the other end may not be able to.
+   */
+  #abandon(ws) {
+    if (ws !== this.#ws) return;
+    log(`no reply in ${REPLY_TIMEOUT_MS}ms, reconnecting`);
+    ws.onclose = ws.onmessage = ws.onopen = null;
+    ws.close();
+    this.#ws = null;
+    this.#onClose();
+  }
+
+  /** Notes which workspace every window is on. */
+  async rememberHomes() {
+    if (this.#restoring) return;
+    const workspaces = (await this.send('query workspaces'))?.workspaces;
+    if (!workspaces) return;
+
+    const homes = new Map();
+    for (const workspace of workspaces) {
+      const visit = (node) => {
+        if (node.type === 'window') homes.set(String(node.handle), workspace.name);
+        for (const child of node.children ?? []) visit(child);
+      };
+      visit(workspace);
+    }
+    this.#homes = homes;
+  }
+
+  /**
+   * Puts windows back on their workspaces after GlazeWM was restarted, which
+   * is how a corrupted tree is recovered from. A fresh GlazeWM only knows which
+   * monitor a window is on, so without this everything ends up piled together.
+   */
+  async restoreHomes() {
+    try {
+      const windows = (await this.send('query windows'))?.windows ?? [];
+      const workspaces = (await this.send('query workspaces'))?.workspaces ?? [];
+      let moved = 0;
+      for (const window of windows) {
+        const home = this.#homes.get(String(window.handle));
+        if (!home) continue;
+        const now = locate(workspaces, (node) => node.id === window.id)?.workspace.name;
+        if (now === home) continue;
+        await this.send(`command --id ${window.id} move --workspace ${home}`);
+        moved++;
+      }
+      if (moved) log(`restored ${moved} window(s) to their workspaces`);
+    } finally {
+      this.#restoring = false;
+    }
   }
 
   /**
@@ -1025,6 +1107,84 @@ class GlazeClient {
   }
 
   /**
+   * What lies under a drag: another tiled window, or a monitor with no tile at
+   * that point. The mouse script draws its preview from this answer.
+   */
+  async dropAt(id, x, y) {
+    const workspaces = (await this.send('query workspaces'))?.workspaces ?? [];
+    const workspace = workspaces.find((w) => w.isDisplayed && contains(w, x, y));
+    if (!workspace) return { found: false };
+
+    const windows = (await this.send('query windows'))?.windows ?? [];
+    const target = windows.find(
+      (w) =>
+        w.id !== id &&
+        w.displayState === 'shown' &&
+        w.state?.type === 'tiling' &&
+        contains(w, x, y),
+    );
+    const own = locate([workspace], (node) => node.id === id);
+    // Over its own tile there is nowhere to go.
+    if (!target && own && contains(own.window, x, y)) return { found: false };
+
+    const { x: left, y: top, width, height } = target ?? workspace;
+    return { found: true, workspace: workspace.name, x: left, y: top, width, height };
+  }
+
+  /**
+   * The magnet: walks a tiled window to a screen point using `move --direction`.
+   *
+   * This exists so that GlazeWM's own drag-and-drop is never involved. Dropping a
+   * dragged tiled window can leave its tree corrupted ("No common ancestor
+   * between containers", glzr-io/glazewm#1186), and that code only runs after a
+   * native window drag. Tree commands do not go through it.
+   *
+   * The tree is re-read after every step, and the walk stops as soon as a
+   * position repeats, so two commands that undo each other cannot loop.
+   */
+  async snap(id, x, y) {
+    const drop = await this.dropAt(id, x, y);
+    if (!drop.found) return { ok: false, error: 'nothing to snap to' };
+
+    const read = async () => (await this.send('query workspaces'))?.workspaces ?? [];
+    let found = locate(await read(), (node) => node.id === id);
+    if (!found || found.window.state?.type !== 'tiling') {
+      return { ok: false, error: 'not a tiled window' };
+    }
+    if (found.workspace.name !== drop.workspace) {
+      await this.send(`command --id ${id} move --workspace ${drop.workspace}`);
+    }
+
+    const seen = new Set();
+    let steps = 0;
+    for (; steps < SNAP_STEPS; steps++) {
+      found = locate(await read(), (node) => node.id === id);
+      if (!found) break;
+      const window = found.window;
+      if (contains(window, x, y)) break;
+
+      const key = [window.x, window.y, window.width, window.height].join();
+      if (seen.has(key)) break;
+      seen.add(key);
+
+      // How far outside the window the point is on each axis, not the distance
+      // from its centre: a wide window is left or right of a point only once
+      // the point is past its edge.
+      const beyond = (value, start, size) =>
+        value < start ? value - start : Math.max(0, value - (start + size));
+      const dx = beyond(x, window.x, window.width);
+      const dy = beyond(y, window.y, window.height);
+      const direction =
+        Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+      if ((await this.send(`command --id ${id} move --direction ${direction}`)) === null) break;
+    }
+
+    await this.send(`command focus --container-id ${id}`);
+    log(`snap: ${id} -> ${x},${y} on ${drop.workspace} in ${steps} step(s)`);
+    return { ok: true, steps };
+  }
+
+  /**
    * When a window closes, its sibling absorbs the space and the container can
    * be left with a direction that no longer suits its shape — two windows
    * stacked vertically inside a wide, short gap, say. Walk the tree and turn
@@ -1096,6 +1256,7 @@ async function handleBurst() {
   if (types.has('window_unmanaged')) await client.rebalance();
   await client.apply([...types].join('+'));
   await watchWorkspaceChange();
+  await client.rememberHomes();
 }
 
 const client = new GlazeClient((eventType) => {

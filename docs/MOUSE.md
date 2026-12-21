@@ -9,7 +9,10 @@ bindm = SUPER, mouse:272, movewindow      ->  Win + left drag
 bindm = SUPER, mouse:273, resizewindow    ->  Win + right drag
 ```
 
-Both work on **tiled** windows, which is the part AltSnap cannot do.
+`Alt` + left or right drag does the same (`ALT_DRAG`). Both work on **tiled**
+windows, which is the part AltSnap cannot do. A tiled window dragged by `Win`,
+`Alt` or its title bar is not moved while you drag: a coloured preview shows
+where it will land and it goes there on release. `Escape` cancels.
 
 `glaze-mouse.ahk` also owns [hover focus](#hover-focus), Hyprland's
 `follow_mouse`, and the [touchpad swipe](#touchpad-swipe), Hyprland's
@@ -250,24 +253,15 @@ touchpad was recognised.
 
 ## Living with AltSnap
 
-The two do not need reconciling, they need a division of labour, and it falls
-out of the previous section: floating windows have no owner, so `SetWindowPos`
-works and AltSnap handles them fine. Tiled windows have to go through the tree.
-The script asks the bridge which kind is under the cursor and picks a lane.
+AltSnap no longer moves or resizes anything here: its `LMB` and `RMB` are
+`Nothing`, and `Alt`+drag belongs to `glaze-mouse.ahk`. It used to announce each
+drag to GlazeWM (`NotifyWinEvent=1`), which then tried to drop the window
+itself. A tiled window could land in no container at all, or
+[corrupt the layout](TROUBLESHOOTING.md). Keep `NotifyWinEvent=0` even if you
+give AltSnap its drags back.
 
-On top of that they use different modifiers — this script on `Win`, AltSnap on
-`Alt` — and AltSnap disables itself as soon as it sees an A–Z key, so GlazeWM's
-`Alt`+letter bindings keep working.
-
-Nothing about AltSnap is modified for this. The `AltSnap.ini` here is an ordinary
-config, included so the split is reproducible rather than because it was tuned.
-
-The shipped `AltSnap.ini` has `Hotkeys=A4 A5` (both Alt keys), left button to
-move and right button to resize — the same layout as the `Win` gestures, so the
-muscle memory transfers.
-
-AltSnap is entirely optional. Remove it and you lose the extra snapping on
-floating windows; everything else is unaffected.
+What AltSnap still does with `Alt` held: the middle button menu, the scroll
+wheel actions and its other shortcuts. It is entirely optional.
 
 ## Tuning
 
